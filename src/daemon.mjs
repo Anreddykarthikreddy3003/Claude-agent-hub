@@ -17,7 +17,13 @@ const DAEMON_LOCK = FILES.pid;
 
 export async function primeAccount(name) {
   // Location decided inside the lock from the tokens (never prime a parked copy of the active login).
-  const r = await withLock(FILES.opsLock, () => cliPrime(liveConfigDir(name)), { timeoutMs: 60000 });
+  let skipped = null;
+  const r = await withLock(FILES.opsLock, () => {
+    let dir;
+    try { dir = liveConfigDir(name); } catch (e) { skipped = e.message; return { ok: false, text: e.message }; }
+    return cliPrime(dir);
+  }, { timeoutMs: 60000 });
+  if (skipped) return r; // retried on a later tick, once the active login is verified
   let fails = 0;
   await updateState((s) => {
     const prev = s.primes[name] || {};
@@ -78,7 +84,7 @@ async function checkAlerts() {
   const fire = [];
   for (const v of views) {
     if (v.wasteAlarm) {
-      const key = `waste:${v.name}:${v.week.resetsAt}`;
+      const key = `waste:${v.name}:${Math.round(v.week.resetsAt / 3600e3)}`;
       if (!st.alerts?.[key]) fire.push([key, `${v.name}: ${v.remaining}% of weekly unused`, `Weekly resets ${fmtTime(v.week.resetsAt)}. It is now used first.`]);
     }
     if (v.status === 'needs-login') {
@@ -102,6 +108,17 @@ export async function tick() {
   const cfg = loadConfig();
   const added = await scanPendingSlots();
   for (const n of added) notify(`Account ${n} added`, 'It is now part of the automatic rotation.');
+  if (cfg.enabled === false) {
+    // Master switch off: no checks, switching, priming, renewals or notifications. Sign-ins the user started
+    // still complete, and the service stays reachable so the dashboard can turn it back on.
+    await updateState((s) => { s.daemon = { ...s.daemon, pid: process.pid, lastTick: Date.now() }; });
+    publishStatus();
+    if (hubPush) {
+      try { const pl = await import('./platforms.mjs'); await pl.captureSwapLogins(); hubPush('platformAccounts', pl.allPlatformAccounts()); } catch {}
+      hubPush('accounts', statusJson());
+    }
+    return;
+  }
   await detectActive();
   await syncActiveSlot(); // keep the active account's saved copy current (tokens rotate on every refresh)
   // Background monitoring switch: when off, only the active Claude account is kept current (needed for auto-switching)

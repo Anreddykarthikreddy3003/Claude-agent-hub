@@ -361,3 +361,137 @@ test('saving an already saved account without a verified identity (network down)
   assert.deepEqual(r.accts, ['A', 'B']);
   assert.equal(fs.readFileSync(path.join(sb.data, 'slots', 'B', '.credentials.json'), 'utf8'), before);
 });
+
+// ── token safety: never present a refresh token Claude Code may have retired ──
+
+const expiredTok = (n) => ({ claudeAiOauth: { accessToken: `at-${n}`, refreshToken: `rt-${n}`, expiresAt: Date.now() - 3600e3, scopes: [], subscriptionType: 'pro' } });
+function safetySandbox(opts) {
+  const sb = sandbox(opts);
+  // Node stands in for the Claude CLI: a renewal attempt fails at once and is logged, nothing is sent anywhere
+  fs.writeFileSync(path.join(sb.data, 'config.json'), JSON.stringify({ ready: false, notifications: false, claudePath: process.execPath }));
+  return sb;
+}
+const renews = (sb) => { const f = path.join(sb.data, 'log.jsonl'); return fs.existsSync(f) ? fs.readFileSync(f, 'utf8').split(String.fromCharCode(10)).filter((l) => l.includes('"type":"renew"')) : []; };
+const OFFLINE = `globalThis.fetch = async () => { throw new TypeError('fetch failed'); }; (await import('./src/api.mjs')).net.httpsGet = async () => { throw Object.assign(new Error('reset'), { code: 'ECONNRESET' }); };`;
+const REFRESH = (names, extra = '') => `const { refreshUsage } = await import('./src/collector.mjs'); await refreshUsage({ names: ${JSON.stringify(names)}${extra} }); const fs = await import('node:fs'); console.log(JSON.stringify(JSON.parse(fs.readFileSync(process.env.CAM_HOME + '/state.json', 'utf8')).usage));`;
+
+test('Claude Code renewed its login and it cannot be verified: the saved copy of that account is NOT renewed', () => {
+  // main = A after Claude Code renewed it (new tokens); A's saved copy still holds the retired, expired token
+  const sb = safetySandbox({ mainCreds: { ...tok('A2') }, mainMeta: oa('A') });
+  fs.writeFileSync(path.join(sb.data, 'slots', 'A', '.credentials.json'), JSON.stringify(expiredTok('A')));
+  fs.writeFileSync(path.join(sb.data, 'state.json'), JSON.stringify({ active: 'A', mainOwner: { tokenHash: 'before-renewal', uuid: 'uuid-A', trusted: true }, usage: {}, alerts: {} }));
+  const u = run(sb, OFFLINE + REFRESH(['A']));
+  assert.equal(renews(sb).length, 0, 'no renewal with the retired token');
+  assert.match(u.A.error, /waiting to confirm/);
+  assert.equal(u.A.needsLogin, undefined, 'not reported as signed out');
+});
+
+test('an idle account whose sign-in cannot be renewed is reported as signed out after two attempts, 30 minutes apart', () => {
+  const sb = safetySandbox();
+  fs.writeFileSync(path.join(sb.data, 'slots', 'B', '.credentials.json'), JSON.stringify(expiredTok('B')));
+  const okFetch = `globalThis.fetch = async () => new Response('{}', { status: 200, headers: { 'content-type': 'application/json' } });`;
+  let u = run(sb, okFetch + REFRESH(['B']));
+  assert.equal(renews(sb).length, 1, 'idle account: renewal allowed');
+  assert.equal(u.B.renewFails, 1);
+  assert.notEqual(u.B.needsLogin, true, 'one failure is not enough');
+  // right away again: paused, no second attempt
+  const s = read(path.join(sb.data, 'state.json'));
+  s.usage.B.attemptAt = Date.now() - 60e3;
+  fs.writeFileSync(path.join(sb.data, 'state.json'), JSON.stringify(s));
+  run(sb, okFetch + REFRESH(['B']));
+  assert.equal(renews(sb).length, 1, 'paused for 30 minutes after a failure');
+  // 31 minutes later: second failure -> signed out
+  const s2 = read(path.join(sb.data, 'state.json'));
+  s2.usage.B.attemptAt = Date.now() - 31 * 60e3; s2.usage.B.renewFailedAt = Date.now() - 31 * 60e3;
+  fs.writeFileSync(path.join(sb.data, 'state.json'), JSON.stringify(s2));
+  u = run(sb, okFetch + REFRESH(['B']));
+  assert.equal(renews(sb).length, 2);
+  assert.equal(u.B.needsLogin, true);
+  assert.match(u.B.error, /Sign in again/);
+});
+
+test('hooks never renew a sign-in', () => {
+  const sb = safetySandbox();
+  fs.writeFileSync(path.join(sb.data, 'slots', 'B', '.credentials.json'), JSON.stringify(expiredTok('B')));
+  run(sb, `globalThis.fetch = async () => new Response('{}', { status: 200 });` + REFRESH(['B'], ', noRenew: true'));
+  assert.equal(renews(sb).length, 0);
+});
+
+test('slotSafe: never the account on Claude Code\'s login, nothing while that login is unverified', () => {
+  const sb = safetySandbox();
+  const r = run(sb, `const { slotSafe } = await import('./src/collector.mjs'); const { detectActive } = await import('./src/accounts.mjs'); const { updateState } = await import('./src/store.mjs');
+    await detectActive({ force: true }); const verified = { A: slotSafe({ name: 'A', uuid: 'uuid-A' }), B: slotSafe({ name: 'B', uuid: 'uuid-B' }) };
+    await updateState((s) => { s.mainOwner.trusted = false; }); const unverified = { B: slotSafe({ name: 'B', uuid: 'uuid-B' }) };
+    console.log(JSON.stringify({ verified, unverified }));`);
+  assert.deepEqual(r.verified, { A: false, B: true });
+  assert.deepEqual(r.unverified, { B: false });
+});
+
+// ── master switch: off = nothing runs on its own, no agent starts ──
+
+function offSandbox(enabled) {
+  const sb = sandbox();
+  fs.writeFileSync(path.join(sb.data, 'config.json'), JSON.stringify({ enabled, ready: true, notifications: false, claudePath: process.execPath }));
+  // A is at 100% (would normally switch), B is fresh and idle (would normally be primed / checked)
+  fs.writeFileSync(path.join(sb.data, 'state.json'), JSON.stringify({ active: 'A', usage: { A: U(100, 40), B: U(0, 10, { five: { util: 0, resetsAt: null }, attemptAt: Date.now() - 3600e3 }) }, alerts: {} }));
+  return sb;
+}
+const TICK = `globalThis.fetch = async () => new Response(JSON.stringify({ five_hour: { utilization: 0 }, seven_day: { utilization: 10 } }), { status: 200, headers: { 'content-type': 'application/json' } });
+  const { tick } = await import('./src/daemon.mjs'); await tick();
+  const fs = await import('node:fs'); const st = JSON.parse(fs.readFileSync(process.env.CAM_HOME + '/state.json', 'utf8'));
+  const log = fs.existsSync(process.env.CAM_HOME + '/log.jsonl') ? fs.readFileSync(process.env.CAM_HOME + '/log.jsonl', 'utf8') : '';
+  console.log(JSON.stringify({ active: st.active, ticked: !!st.daemon?.lastTick, switches: (log.match(/"type":"switch"/g) || []).length, primes: (log.match(/"type":"prime"/g) || []).length, checkedB: st.usage.B.attemptAt > Date.now() - 60e3 }));`;
+
+test('master switch off: the background service switches, primes and checks nothing, but keeps ticking', () => {
+  const r = run(offSandbox(false), TICK);
+  assert.equal(r.active, 'A', 'no automatic switch away from the account at 100%');
+  assert.equal(r.switches, 0);
+  assert.equal(r.primes, 0);
+  assert.equal(r.checkedB, false, 'no usage check');
+  assert.equal(r.ticked, true, 'still alive, so the dashboard can turn it back on');
+});
+
+test('master switch on: the same situation switches as usual', () => {
+  const r = run(offSandbox(true), TICK);
+  assert.equal(r.active, 'B');
+  assert.equal(r.switches, 1);
+});
+
+test('master switch off: agents cannot start or receive messages, with a clear message', () => {
+  const r = run(offSandbox(false), `const { assertHubEnabled, OFF_MESSAGE } = await import('./src/store.mjs');
+    let err = null; try { assertHubEnabled(); } catch (e) { err = { message: e.message, status: e.status }; }
+    const { createAndStart } = await import('./src/hub/server.mjs');
+    let err2 = null; try { await createAndStart({ name: 'x', platform: 'claude', cwd: process.cwd() }); } catch (e) { err2 = e.message; }
+    console.log(JSON.stringify({ err, err2, same: err2 === OFF_MESSAGE }));`);
+  assert.equal(r.err.status, 409);
+  assert.match(r.err.message, /turned off/);
+  assert.equal(r.same, true);
+});
+
+test('master switch off: the chat hooks stay silent', () => {
+  const sb = offSandbox(false);
+  const out = spawnSync(process.execPath, ['bin/cam.mjs', 'hook', 'session-start'], { cwd: ROOT, input: '{}', encoding: 'utf8', timeout: 30000, env: { ...process.env, CAM_HOME: sb.data, CAM_MAIN_CONFIG_DIR: sb.main, CAM_NO_NOTIFY: '1' } });
+  assert.equal(out.stdout.trim(), '');
+  assert.equal(out.status, 0);
+});
+
+// ── a new sign-in clears an old error right away ──
+
+test('after signing in again, the old "Sign in again" error is cleared at the next tick, not 30 minutes later', () => {
+  const sb = sandbox();
+  const usage = `globalThis.fetch = async () => new Response(JSON.stringify({ five_hour: { utilization: 5 }, seven_day: { utilization: 9 } }), { status: 200, headers: { 'content-type': 'application/json' } });`;
+  const check = (credHash) => {
+    const s = { active: 'A', usage: { B: U(0, 0, { attemptAt: Date.now() - 2 * 60e3, needsLogin: true, renewFails: 2, renewFailedAt: Date.now() - 2 * 60e3, error: 'signed out: Anthropic no longer accepts this saved sign-in. Sign in again', credHash }) }, alerts: {} };
+    fs.writeFileSync(path.join(sb.data, 'state.json'), JSON.stringify(s));
+    return run(sb, usage + `const { refreshUsage } = await import('./src/collector.mjs'); await refreshUsage({ names: ['B'], maxAgeMs: 30 * 60e3 }); const fs = await import('node:fs'); console.log(JSON.stringify(JSON.parse(fs.readFileSync(process.env.CAM_HOME + '/state.json', 'utf8')).usage.B));`);
+  };
+  // the saved login is new (its fingerprint differs from the one recorded at the last check)
+  let b = check('fingerprint-of-the-revoked-login');
+  assert.equal(b.needsLogin, false, JSON.stringify(b));
+  assert.equal(b.error, null);
+  assert.equal(b.week.util, 9);
+  assert.ok(b.credHash && b.credHash !== 'fingerprint-of-the-revoked-login', 'the new fingerprint is recorded');
+  // same login as at the last check: no extra request, waits for the regular check
+  b = check(b.credHash);
+  assert.equal(b.needsLogin, true, 'unchanged login: nothing new to check yet');
+});
