@@ -230,3 +230,25 @@ export function forksOf(ids) {
   }
   return out;
 }
+
+/**
+ * Is this chat showing a permission or question dialog right now? Read from the hook event file at the moment
+ * of use (not from memory): the last relevant event of the chat is a Notification other than "waiting for your
+ * input", with no prompt / reply / new start after it. Returns the dialog text, or null.
+ */
+export function openDialog(sid) {
+  let size = 0;
+  try { size = fs.statSync(EVENTS_FILE).size; } catch { return null; }
+  const from = Math.max(0, size - 1024 * 1024);
+  const txt = readSlice(EVENTS_FILE, from, size - from);
+  const lines = txt.split('\n');
+  for (let i = lines.length - 1; i >= 0; i--) {
+    if (!lines[i].includes(sid)) continue;
+    let e;
+    try { e = JSON.parse(lines[i]); } catch { continue; }
+    if (e.sid !== sid) continue;
+    if (e.ev === 'notification') return /waiting for your input/i.test(e.msg || '') ? null : e.msg || 'Claude is asking something';
+    if (e.ev === 'prompt' || e.ev === 'stop' || e.ev === 'session-start') return null;
+  }
+  return null;
+}

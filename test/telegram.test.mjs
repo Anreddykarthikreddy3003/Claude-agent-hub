@@ -118,3 +118,15 @@ test('forks: a copy names its original; copies of a chat are found in its folder
   assert.equal(S.forkOrigin(COMPACT), null, 'compaction is not a fork');
   assert.deepEqual(S.forksOf(new Set([SID])).map((f) => f.id), [COPY]);
 });
+
+test('open dialog: read from the hook events at the moment of use', () => {
+  const D = '1a2b3c4d-0000-4000-8000-0000000000d1';
+  assert.equal(S.openDialog(D), null);
+  S.recordHookEvent('prompt', { session_id: D, prompt: 'go' });
+  S.recordHookEvent('notification', { session_id: D, message: 'Claude needs your permission to use Bash' });
+  assert.equal(S.openDialog(D), 'Claude needs your permission to use Bash');
+  S.recordHookEvent('stop', { session_id: D });
+  assert.equal(S.openDialog(D), null, 'answered: the turn went on and ended');
+  S.recordHookEvent('notification', { session_id: D, message: 'Claude is waiting for your input' });
+  assert.equal(S.openDialog(D), null, 'idle reminder is not a dialog');
+});

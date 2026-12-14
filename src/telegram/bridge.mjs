@@ -18,7 +18,7 @@ import { readJson, writeJsonAtomic, sleep, fmtTime, fmtDur } from '../util.mjs';
 import { loadConfig, loadState, loadAccounts, saveConfig, appendLog, hubEnabled } from '../store.mjs';
 import { bus, getAgent, createAgent, patchAgent, listAgents } from '../hub/store.mjs';
 import { call, sendFile, esc, chunks } from './tg.mjs';
-import { listSessions, getSession, readChat, readHookEvents, hookEventsEnd, forkOrigin, forksOf } from './sessions.mjs';
+import { listSessions, getSession, readChat, readHookEvents, hookEventsEnd, forkOrigin, forksOf, openDialog } from './sessions.mjs';
 import { listWindows, windowFor, windowFolderName, typeIntoTab, pressKeys, screenshot, ideCommand } from './ide.mjs';
 
 export const TG_FILE = path.join(DATA, 'telegram.json');
@@ -226,15 +226,16 @@ async function deliver(sid, text, { forceBackground = false } = {}) {
     await runBackground(r, info, text, { fork: true, openAfter: !!w });
     return;
   }
-  const q = asking.get(r);
-  if (!forceBackground && q) {
-    await say(`✋ This chat is waiting for an answer in its tab ("${esc(q.msg)}"). A typed message could answer that dialog, so it was not sent.
+  const dialog = openDialog(r); // read from the hook events now, not from memory
+  if (!forceBackground && dialog) {
+    await say(`✋ This chat is waiting for an answer in its tab ("${esc(dialog)}"). A typed message could answer that dialog, so it was not sent.
 Look with 📷 Screenshot and answer with ⏎ Enter or ⎋ Esc, then send your message again. /bg sends it in the background instead.`, { sid: r, buttons: sessionButtons(r) });
     return;
   }
   if (!forceBackground && s.mode === 'tab' && w) {
-    const res = await typeIntoTab({ sessionId: r, cwd: info.cwd, prompt: text });
+    const res = await typeIntoTab({ sessionId: r, cwd: info.cwd, prompt: text, guard: () => openDialog(r) });
     if (res.ok) { await say(`✅ Sent to the tab in <b>${esc(res.window)}</b>. The reply follows when it is done.`, { sid: r }); return; }
+    if (res.dialog) { await say(`✋ A dialog appeared in the tab ("${esc(res.dialog)}") just before sending, so nothing was typed. Look with 📷 Screenshot and answer with ⏎ Enter or ⎋ Esc first.`, { sid: r, buttons: sessionButtons(r) }); return; }
     if (res.typed) { await say(`⚠️ The prompt was typed into the tab, but it did not show up in the chat. Check with 📷 Screenshot before sending it again.`, { sid: r, buttons: sessionButtons(r) }); return; }
     await say(`ℹ️ Could not type into the tab (${esc(res.error)}). Running it in the background in a copy instead; the copy opens in a new tab when done.`, { sid: r });
     await runBackground(r, info, text, { fork: true, openAfter: true });
@@ -308,9 +309,9 @@ async function onAgent(a) {
   }
   if (a.status === 'done') {
     const reply = a.lastReply || '(no text reply)';
-    await say(`🤖 ${md(reply)}${opened}`, { sid, buttons: sessionButtons(sid) });
+    await say(`🤖 ${md(reply)}${opened}`, { sid, buttons: sessionButtons(newSid || sid) }); // the copy's own id
   } else {
-    await say(`⚠️ ${esc(String(a.statusDetail || a.status).slice(0, 1500))}`, { sid, buttons: sessionButtons(sid) });
+    await say(`⚠️ ${esc(String(a.statusDetail || a.status).slice(0, 1500))}`, { sid, buttons: sessionButtons(newSid || sid) });
   }
 }
 
@@ -348,14 +349,11 @@ export async function approve({ agentId, tool_name, input }) {
 
 // ───────────── hook events (tab chats) → Telegram ─────────────
 const busy = new Map(); // sid → { since, prompt, cwd }
-// Chats showing a permission or question dialog (Notification hook) until their next prompt / reply.
-// Typing a prompt + Enter there could answer the dialog, so prompts are never typed into them.
-const asking = new Map(); // sid → { msg, at }
-const isQuestion = (msg) => !/waiting for your input/i.test(msg || '');
+// Chats showing a permission or question dialog are never typed into (Enter could answer it): see openDialog(),
+// which reads the hook event file at the moment of use.
 
 async function onHookEvent(e) {
   const s = load();
-  if (e.ev === 'prompt' || e.ev === 'stop' || e.ev === 'session-start') asking.delete(e.sid);
   if (e.ev === 'prompt') {
     busy.set(e.sid, { since: e.t, prompt: e.prompt || '', cwd: e.cwd });
     // a new tab chat started from Telegram: remember it
@@ -378,7 +376,6 @@ async function onHookEvent(e) {
     return;
   }
   if (e.ev === 'notification' && e.msg) {
-    if (isQuestion(e.msg)) asking.set(e.sid, { msg: e.msg, at: e.t });
     await say(`❓ ${esc(e.msg)}\nAnswer with ⏎ Enter / ⎋ Esc, or look first with 📷 Screenshot.`, { sid: e.sid, buttons: sessionButtons(e.sid) });
   }
 }
@@ -613,8 +610,9 @@ async function onCallback(q) {
     return;
   }
   if (kind === 's') { if (!s.forum) set({ current: a }); return sessionCard(cur(a)); }
-  if (kind === 'r') return showChat(cur(a));
-  if (kind === 'p') { const info = getSession(cur(a)); return sendShot(cur(a), info?.cwd, info ? sessionLabel(info) : ''); }
+  // Read, Screenshot, Enter and Esc all act on exactly the chat the button was made for.
+  if (kind === 'r') return showChat(a);
+  if (kind === 'p') { const info = getSession(a); return sendShot(a, info?.cwd, info ? sessionLabel(info) : ''); }
   if (kind === 'k') return key(a, b); // exactly the chat the button belongs to (e.g. the one that asked)
   if (kind === 'c') { const info = getSession(cur(a)); if (!info) return; await say('🔀 Continuing in a copy…', { sid: a }); return runBackground(info.id, info, 'Continue where you stopped.', { fork: true, openAfter: !!windowFor(info.cwd) }); }
   if (kind === 'q') { const t = pendingText.get(b); pendingText.delete(b); if (!t) return; set({ current: a }); return deliver(a, t); }
@@ -757,7 +755,7 @@ export function settings(b) {
   set(patch);
   if (patch.permission) {
     // queued and resumed turns of existing agents use the new value too
-    for (const id of Object.values(load().agents)) { const a = getAgent(id); if (a && a.status !== 'removed' && a.permission !== permissionNow()) patchAgent(id, { permission: permissionNow() }); }
+    for (const a of listAgents()) if (a.createdBy === 'telegram' && a.status !== 'removed' && a.permission !== permissionNow()) patchAgent(a.id, { permission: permissionNow() });
   }
   if (patch.enabled === true) restartPolling();
   if (patch.enabled === false) stopRequested = true;

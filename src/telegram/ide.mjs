@@ -95,7 +95,7 @@ const serial = (fn) => { const run = keyChain.then(fn, fn); keyChain = run.catch
  * to the front, the extension confirms its Claude input has the focus, then Enter. Delivery is confirmed from
  * the chat file. Anything unclear → { ok: false } and the caller runs the turn in the background instead.
  */
-export function typeIntoTab({ sessionId = null, cwd, prompt }) {
+export function typeIntoTab({ sessionId = null, cwd, prompt, guard = null }) {
   return serial(async () => {
     const w = windowFor(cwd);
     if (!w) return { ok: false, error: 'no-window' };
@@ -115,6 +115,8 @@ export function typeIntoTab({ sessionId = null, cwd, prompt }) {
       if (!front.ok) { lastErr = front.error; continue; }
       const ready = await ideCommand(w.windowId, 'focus-input', {});
       if (!ready.ok || !ready.focused || !ready.claudeActive) { lastErr = ready.error || 'The Claude input did not get the focus.'; continue; }
+      const dialog = guard?.(); // a permission / question dialog appeared meanwhile: type nothing
+      if (dialog) { if (sessionId) ideCommand(w.windowId, 'clipboard-restore', {}); return { ok: false, dialog }; }
       if (sessionId) {
         const clip = await ideCommand(w.windowId, 'clipboard-set', { text: prompt });
         if (!clip.ok) { lastErr = clip.error || 'The clipboard could not be set.'; continue; }
@@ -122,6 +124,8 @@ export function typeIntoTab({ sessionId = null, cwd, prompt }) {
         if (!pasted.ok) { lastErr = pasted.error; continue; }
         await sleep(400);
       }
+      const late = guard?.();
+      if (late) { if (sessionId) ideCommand(w.windowId, 'clipboard-restore', {}); return { ok: false, dialog: late }; }
       const sent = await win('key', { folder, keys: '{ENTER}' });
       if (!sent.ok) { lastErr = sent.error; continue; }
       done = true;
