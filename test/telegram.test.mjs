@@ -130,3 +130,15 @@ test('open dialog: read from the hook events at the moment of use', () => {
   S.recordHookEvent('notification', { session_id: D, message: 'Claude is waiting for your input' });
   assert.equal(S.openDialog(D), null, 'idle reminder is not a dialog');
 });
+
+test('event file compaction keeps an open dialog known', () => {
+  const D = '1a2b3c4d-0000-4000-8000-0000000000d2';
+  S.recordHookEvent('notification', { session_id: D, message: 'Claude needs your permission to use Bash' });
+  const filler = JSON.stringify({ t: Date.now(), ev: 'stop', sid: '1a2b3c4d-0000-4000-8000-0000000000ff', cwd: 'x'.repeat(200) }) + '\n';
+  fs.appendFileSync(S.EVENTS_FILE, filler.repeat(Math.ceil((2.1 * 1024 * 1024) / filler.length)));
+  const end = S.hookEventsEnd();
+  const r = S.readHookEvents(end); // at the end of a file over 2 MB: compacts it
+  assert.ok(S.hookEventsEnd() < 64 * 1024, 'file was compacted');
+  assert.equal(r.offset, S.hookEventsEnd());
+  assert.equal(S.openDialog(D), 'Claude needs your permission to use Bash', 'the open dialog survived');
+});

@@ -165,13 +165,32 @@ export function recordHookEvent(event, input) {
   } catch {}
 }
 
+/**
+ * Shrink the event file without losing state: keep the newest event of each chat (so an open dialog stays
+ * known), drop the rest. Returns the new size.
+ */
+function compactHookEvents() {
+  try {
+    const last = new Map();
+    for (const l of fs.readFileSync(EVENTS_FILE, 'utf8').split('\n')) {
+      if (!l.trim()) continue;
+      try { const e = JSON.parse(l); if (e.sid) last.set(e.sid, l); } catch {}
+    }
+    const keep = [...last.values()].join('\n') + (last.size ? '\n' : '');
+    const tmp = `${EVENTS_FILE}.tmp`;
+    fs.writeFileSync(tmp, keep);
+    fs.renameSync(tmp, EVENTS_FILE);
+    return Buffer.byteLength(keep);
+  } catch { return 0; }
+}
+
 /** Read new hook events after byte offset `from`. Returns { events, offset }. Rotates the file when large. */
 export function readHookEvents(from = 0) {
   let size = 0;
   try { size = fs.statSync(EVENTS_FILE).size; } catch { return { events: [], offset: 0 }; }
   if (from > size) from = 0; // rotated
   if (size === from) {
-    if (size > 2 * 1024 * 1024) { try { fs.truncateSync(EVENTS_FILE, 0); } catch {} return { events: [], offset: 0 }; }
+    if (size > 2 * 1024 * 1024) return { events: [], offset: compactHookEvents() };
     return { events: [], offset: size };
   }
   const txt = readSlice(EVENTS_FILE, from, size - from);
@@ -237,10 +256,9 @@ export function forksOf(ids) {
  * input", with no prompt / reply / new start after it. Returns the dialog text, or null.
  */
 export function openDialog(sid) {
-  let size = 0;
-  try { size = fs.statSync(EVENTS_FILE).size; } catch { return null; }
-  const from = Math.max(0, size - 1024 * 1024);
-  const txt = readSlice(EVENTS_FILE, from, size - from);
+  let txt;
+  try { txt = fs.readFileSync(EVENTS_FILE, 'utf8'); } // the whole file (kept under 2 MB)
+  catch (e) { return e.code === 'ENOENT' ? null : 'The state of this chat could not be read'; } // unknown: type nothing
   const lines = txt.split('\n');
   for (let i = lines.length - 1; i >= 0; i--) {
     if (!lines[i].includes(sid)) continue;

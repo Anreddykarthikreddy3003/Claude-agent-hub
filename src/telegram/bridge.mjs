@@ -226,14 +226,14 @@ async function deliver(sid, text, { forceBackground = false } = {}) {
     await runBackground(r, info, text, { fork: true, openAfter: !!w });
     return;
   }
-  const dialog = openDialog(r); // read from the hook events now, not from memory
+  const dialog = dialogIn(r); // the hook events now, and the saved state
   if (!forceBackground && dialog) {
     await say(`✋ This chat is waiting for an answer in its tab ("${esc(dialog)}"). A typed message could answer that dialog, so it was not sent.
 Look with 📷 Screenshot and answer with ⏎ Enter or ⎋ Esc, then send your message again. /bg sends it in the background instead.`, { sid: r, buttons: sessionButtons(r) });
     return;
   }
   if (!forceBackground && s.mode === 'tab' && w) {
-    const res = await typeIntoTab({ sessionId: r, cwd: info.cwd, prompt: text, guard: () => openDialog(r) });
+    const res = await typeIntoTab({ sessionId: r, cwd: info.cwd, prompt: text, guard: () => dialogIn(r) });
     if (res.ok) { await say(`✅ Sent to the tab in <b>${esc(res.window)}</b>. The reply follows when it is done.`, { sid: r }); return; }
     if (res.dialog) { await say(`✋ A dialog appeared in the tab ("${esc(res.dialog)}") just before sending, so nothing was typed. Look with 📷 Screenshot and answer with ⏎ Enter or ⎋ Esc first.`, { sid: r, buttons: sessionButtons(r) }); return; }
     if (res.typed) { await say(`⚠️ The prompt was typed into the tab, but it did not show up in the chat. Check with 📷 Screenshot before sending it again.`, { sid: r, buttons: sessionButtons(r) }); return; }
@@ -349,11 +349,17 @@ export async function approve({ agentId, tool_name, input }) {
 
 // ───────────── hook events (tab chats) → Telegram ─────────────
 const busy = new Map(); // sid → { since, prompt, cwd }
-// Chats showing a permission or question dialog are never typed into (Enter could answer it): see openDialog(),
-// which reads the hook event file at the moment of use.
+// Chats showing a permission or question dialog are never typed into (Enter could answer it). Two sources, and
+// either one blocks: openDialog() reads the hook event file at the moment of use; `dialogs` (saved in
+// telegram.json) is kept from the events the bot has processed.
+function dialogIn(sid) {
+  return openDialog(sid) || load().dialogs?.[sid]?.msg || null;
+}
 
 async function onHookEvent(e) {
   const s = load();
+  if (e.ev === 'notification' && e.msg && !/waiting for your input/i.test(e.msg)) { (s.dialogs ||= {})[e.sid] = { msg: e.msg, at: e.t }; save(); }
+  else if ((e.ev === 'prompt' || e.ev === 'stop' || e.ev === 'session-start') && s.dialogs?.[e.sid]) { delete s.dialogs[e.sid]; save(); }
   if (e.ev === 'prompt') {
     busy.set(e.sid, { since: e.t, prompt: e.prompt || '', cwd: e.cwd });
     // a new tab chat started from Telegram: remember it
