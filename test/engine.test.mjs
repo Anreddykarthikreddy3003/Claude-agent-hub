@@ -1,7 +1,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { makeView, rankViews, needsSwitch, planPrimes, nextAvailable, trackWindow, CYCLE, HOUR } from '../src/engine.mjs';
-import { DEFAULT_CONFIG as cfg } from '../src/store.mjs';
+import { DEFAULT_CONFIG } from '../src/store.mjs';
+
+// The switching logic at user-set thresholds (the defaults are 100%: see 'default thresholds').
+const cfg = { ...DEFAULT_CONFIG, sessionSwitchAt: 95, weeklyStopAt: 98 };
 
 const NOW = Date.UTC(2026, 10, 8, 6, 0, 0);
 const MIN = 60e3;
@@ -24,6 +27,14 @@ test('status thresholds', () => {
   assert.equal(v('A', 10, HOUR, 10, 72 * HOUR, { paused: true }).status, 'paused');
   assert.equal(v('A', 10, HOUR, 10, 72 * HOUR, { needsLogin: true }).status, 'needs-login');
   assert.equal(v('A', 94, HOUR, 97, 72 * HOUR).status, 'ok');
+});
+
+test('default thresholds: switch only when the account is used up; no new-chat switch', () => {
+  const d = (five, week) => makeView({ name: 'A' }, { five: { util: five, resetsAt: NOW + HOUR }, week: { util: week, resetsAt: NOW + 72 * HOUR } }, NOW, DEFAULT_CONFIG, 10).status;
+  assert.equal(d(99, 99), 'ok');
+  assert.equal(d(100, 50), 'session-limit');
+  assert.equal(d(10, 100), 'weekly-limit');
+  assert.equal(DEFAULT_CONFIG.newChatSwitchAt, null);
 });
 
 test('expired windows count as reset', () => {

@@ -4,6 +4,30 @@ All notable changes to this project are listed here. The format follows [Keep a 
 
 ## [Unreleased]
 
+## [1.1.0] - 2026-12-14
+
+### Added
+- Telegram remote (Home → Telegram, or `cam telegram`). One bot, paired to your Telegram account only, for every Claude chat on the computer: every tab in every Antigravity / VS Code window and folder.
+  - `/sessions` and `/windows` list the chats by folder and the open windows with their Claude tabs. In a group with Topics each chat gets its own topic; in a direct chat, reply to a chat's message or pick one with `/use`.
+  - Every finished reply is posted (with the prompt that started it), and so is "Claude needs your permission / is waiting". Buttons: Read, Screenshot (of the chat's tab), Enter, Esc, Continue in a copy.
+  - A message is typed into the chat's open tab and sent; delivery is confirmed in the chat file. Otherwise, or when the chat belongs to another account than the active one, it runs in the background, continuing in a copy (`--fork-session`), and the copy opens in a new tab of that folder's window.
+  - After an account switch, chats that were cut off mid-reply continue in a copy on the new account by themselves.
+  - A chat and all its copies (made by the bot, by Claude Code after a switch, or with /fork in the IDE) count as one chat: prompts go to the copy that was active last, normally the newest one in its new tab, and replies of every copy land in the same Telegram topic.
+  - Prompts reach any chat, also an older one whose tab is not in front. Keys are only pressed while that window is in front and its Claude input has the focus (up to 3 tries); otherwise the prompt runs in the background instead.
+  - Background runs may edit files; other tools ask in Telegram (Allow / Deny) through a new approval tool.
+  - `/new <folder> <prompt>`, `/screen`, `/key`, `/stop`, `/continue`, `/bg`, and the account commands `/status`, `/switch`, `/freeze`, `/unfreeze`, `/on`, `/off`, `/agents`.
+- `scripts/e2e-telegram.mjs`: live end-to-end test of the Telegram remote on Windows (fake Telegram API, a real IDE window, real chats and copies; restores everything afterwards).
+- The plugin also listens to Claude Code's Notification hook (Claude is waiting for you) and records, per chat, when a prompt was sent and a reply finished, for the Telegram remote. Nothing leaves the computer unless the remote is set up.
+
+## [1.0.12] - 2026-12-14
+
+### Changed
+- Claude Code now keeps every chat, and its sub-agents, on the account it started on: after a switch, open chats stop with "this session can't continue on your current sign-in". Automatic switching therefore happens only when an account is used up (100% of its 5-hour or weekly limit, previously 95% / 98%), and the early switch when a new chat starts (`newChatSwitchAt`) is off by default. Both can be set again in config.json.
+- The switch notice and notification say how to go on in an open chat: Continue in a copy (`/fork`).
+
+### Fixed
+- Claude helper agents in the Agent Hub stopped after an account switch, because the hub resumed their session on the new account. They now continue in a copy of the session (`--fork-session`, full history) on the account that is active; if that is refused too, they start a new session with a context recap.
+
 ## [1.0.11] - 2026-11-24
 
 ### Fixed
@@ -106,7 +130,9 @@ First public release.
 - One-command install and uninstall for Windows (`cam install`).
 - Optional session priming, off by default (`cam ready on`).
 
-[Unreleased]: https://github.com/Anreddykarthikreddy3003/Claude-agent-hub/compare/v1.0.11...HEAD
+[Unreleased]: https://github.com/Anreddykarthikreddy3003/Claude-agent-hub/compare/v1.1.0...HEAD
+[1.1.0]: https://github.com/Anreddykarthikreddy3003/Claude-agent-hub/compare/v1.0.12...v1.1.0
+[1.0.12]: https://github.com/Anreddykarthikreddy3003/Claude-agent-hub/compare/v1.0.11...v1.0.12
 [1.0.11]: https://github.com/Anreddykarthikreddy3003/Claude-agent-hub/compare/v1.0.10...v1.0.11
 [1.0.10]: https://github.com/Anreddykarthikreddy3003/Claude-agent-hub/compare/v1.0.9...v1.0.10
 [1.0.9]: https://github.com/Anreddykarthikreddy3003/Claude-agent-hub/compare/v1.0.8...v1.0.9

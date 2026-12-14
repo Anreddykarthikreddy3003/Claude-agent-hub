@@ -186,6 +186,8 @@ export async function runDaemon({ once = false } = {}) {
   try {
     const { startServer } = await import('./hub/server.mjs');
     hubPush = startServer().push;
+    // Telegram remote: same process as the hub (shares the IDE window registry and the agent runner)
+    try { (await import('./telegram/bridge.mjs')).startBridge(); } catch (e) { appendLog('telegram-start-failed', { error: String(e?.stack || e).slice(0, 600) }); }
     process.on('exit', () => { try { stopAll(); } catch {} });
   } catch (e) {
     appendLog('hub-start-failed', { error: String(e?.stack || e).slice(0, 600) });

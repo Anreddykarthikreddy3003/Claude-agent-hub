@@ -58,6 +58,14 @@ Claude Agent Hub makes **your Claude Code chat the master**. You describe the se
 - **Freeze** the active account to stay on it, even past its limits, until you unfreeze it; nothing switches in between.
 - A weekly plan shows how much of each account is left before it resets.
 
+**Telegram remote**
+- Run every Claude chat on the computer from Telegram: each tab, in every Antigravity or VS Code window, in every folder. It lives in the background service, so it keeps working when the Claude account switches.
+- In a Telegram group with Topics, each chat gets its own topic: its prompts and replies, plus buttons to read it, take a screenshot of its tab, press Enter or Esc in it, or continue it in a copy. A direct chat with the bot works too.
+- A message is typed into the chat's open tab and sent, and delivery is checked in the chat file. Without an open tab, or when the chat belongs to another account than the active one, it runs in the background (continuing in a copy when needed), and the copy opens in a new tab in that folder's window.
+- After an account switch, chats that were cut off mid-reply continue in a copy on the new account by themselves.
+- Background runs may edit files; anything else (commands, web access) asks in Telegram with Allow / Deny.
+- Set it up on Home → Telegram: create a bot with @BotFather, paste its token, send the bot any message and enter the pairing code it answers with. From then on the bot answers only your Telegram account.
+
 <table>
   <tr>
     <td><img src="docs/images/home.png" alt="Home tab: active account with weekly and 5-hour usage rings, agent and account summary, automation switches"></td>
@@ -174,9 +182,9 @@ Settings live in `%USERPROFILE%\.claude-accounts\config.json`. Most can be chang
 | `enabled` | `true` | Master switch (top right of the dashboard, or `cam on` / `cam off`). Off: nothing runs on its own and no agent starts |
 | `autoSwitch` | `true` | Move Claude Code to the best account when the active one runs out |
 | `monitoring` | `true` | Keep usage of every account current in the background |
-| `sessionSwitchAt` | `95` | Switch away at this 5-hour usage % |
-| `newChatSwitchAt` | `90` | When a new chat starts past this %, switch then (a new chat has nothing to reread) |
-| `weeklyStopAt` | `98` | Stop using an account at this weekly usage % |
+| `sessionSwitchAt` | `100` | Switch away at this 5-hour usage %. Claude Code keeps each chat on the account it started on, so a switch stops the open chats; the default switches only when the account is used up |
+| `newChatSwitchAt` | `null` (off) | When a new chat starts past this %, switch then. Off by default, because it also stops the other open chats |
+| `weeklyStopAt` | `100` | Stop using an account at this weekly usage % |
 | `ready` | `false` | Session priming for Claude accounts (opt in) |
 | `primeCodex` | `false` | Session priming for Codex plans with a 5-hour window |
 | `notifications` | `true` | Windows notifications for alerts |
@@ -196,6 +204,7 @@ This project is not affiliated with, endorsed by or supported by Anthropic, Open
 - Network calls go only to the providers you use: Anthropic's usage and profile endpoints, ChatGPT's usage endpoint for Codex, Google's quota endpoint for Antigravity, plus whatever the agent CLIs themselves call.
 - Saved Claude logins are stored in `%USERPROFILE%\.claude-accounts\slots\`, the same way Claude Code stores its own login. Antigravity logins stay in Windows Credential Manager.
 - The dashboard talks to the local service on `127.0.0.1` with a random bearer token.
+- Telegram remote (only if you set it up): the bot token is stored in `%USERPROFILE%\.claude-accounts\telegram.json`, readable only by your Windows user. The bot answers only the Telegram account that entered the pairing code on this computer; messages from anyone else are ignored and logged. Chat text you read or receive in Telegram passes through Telegram's servers.
 
 See [SECURITY.md](SECURITY.md) to report a vulnerability.
 

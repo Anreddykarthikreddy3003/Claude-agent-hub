@@ -1,0 +1,120 @@
+/** Telegram remote: chat files, hook events, IDE window matching, message splitting. No network. */
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+const sb = fs.mkdtempSync(path.join(os.tmpdir(), 'cam-tg-'));
+process.env.CAM_HOME = path.join(sb, 'data');
+process.env.CAM_CLAUDE_PROJECTS = path.join(sb, 'projects');
+const proj = path.join(sb, 'projects', 'd--work-CRM');
+fs.mkdirSync(proj, { recursive: true });
+
+const SID = '1a2b3c4d-0000-4000-8000-000000000001';
+const T0 = Date.parse('2026-12-14T10:00:00Z');
+const at = (s) => new Date(T0 + s * 1000).toISOString();
+const rec = [
+  { type: 'session-owner', accountUuid: 'uuid-A', sessionId: SID },
+  { type: 'user', cwd: 'd:\\work\\CRM', entrypoint: 'claude-vscode', timestamp: at(0), message: { role: 'user', content: 'Fix the login page' } },
+  { type: 'assistant', cwd: 'd:\\work\\CRM', timestamp: at(5), message: { content: [{ type: 'tool_use', name: 'Read', input: {} }] } },
+  { type: 'user', timestamp: at(6), toolUseResult: {}, message: { content: [{ type: 'tool_result', content: 'file text' }] } },
+  { type: 'user', timestamp: at(6), isMeta: true, message: { content: '<system-reminder>x</system-reminder>' } },
+  { type: 'assistant', timestamp: at(9), message: { content: [{ type: 'text', text: 'Fixed: the form now validates.' }] } },
+  { type: 'ai-title', aiTitle: 'Login page fix', sessionId: SID },
+  { type: 'user', timestamp: at(20), message: { content: [{ type: 'text', text: 'Now add tests' }] } },
+  { type: 'assistant', timestamp: at(25), isApiErrorMessage: true, message: { content: [{ type: 'text', text: 'API Error: 429' }] } },
+];
+fs.writeFileSync(path.join(proj, `${SID}.jsonl`), rec.map((r) => JSON.stringify(r)).join('\n') + '\n');
+const HEADLESS = '9f9f9f9f-0000-4000-8000-000000000002';
+fs.writeFileSync(path.join(proj, `${HEADLESS}.jsonl`), JSON.stringify({ type: 'user', cwd: 'd:\\work\\CRM', entrypoint: 'sdk-cli', timestamp: at(30), message: { content: 'helper turn' } }) + '\n');
+
+const S = await import('../src/telegram/sessions.mjs');
+
+test('chat summary: title, folder, owning account, last reply, API error', () => {
+  const s = S.getSession(SID);
+  assert.equal(s.title, 'Login page fix');
+  assert.equal(s.folder, 'CRM');
+  assert.equal(s.owner, 'uuid-A');
+  assert.equal(s.lastPrompt, 'Now add tests');
+  assert.equal(s.apiError, 'API Error: 429');
+  assert.equal(S.getSession('1a2b3c4d').id, SID, 'short id works');
+  assert.equal(S.getSession('../etc'), null, 'ids are validated');
+});
+
+test('readChat: prompts and replies only, tools summarised, newest last', () => {
+  const m = S.readChat(SID, 10);
+  assert.deepEqual(m.map((x) => x.role), ['you', 'claude', 'you', 'claude']);
+  assert.deepEqual(m[1].tools, ['Read']);
+  assert.equal(m[3].error, true);
+  assert.equal(S.readChat(SID, 2).length, 2);
+});
+
+test('promptArrived: matches a prompt sent after the given time', () => {
+  assert.equal(S.promptArrived(SID, 'Now add tests', T0 + 19000), true);
+  assert.equal(S.promptArrived(SID, 'Now add tests', T0 + 60000), false, 'too old');
+  assert.equal(S.promptArrived(SID, 'something else', T0), false);
+});
+
+test('listSessions hides headless runs unless the bot owns them', () => {
+  const ids = S.listSessions({ hours: 24 * 3650 }).map((x) => x.id);
+  assert.ok(ids.includes(SID));
+  assert.ok(!ids.includes(HEADLESS));
+  assert.ok(S.listSessions({ hours: 24 * 3650, keep: new Set([HEADLESS]) }).some((x) => x.id === HEADLESS));
+});
+
+test('hook events: recorded per chat, read incrementally', () => {
+  const start = S.readHookEvents(Number.MAX_SAFE_INTEGER).offset;
+  S.recordHookEvent('prompt', { session_id: SID, cwd: 'd:\\work\\CRM', prompt: 'hello' });
+  S.recordHookEvent('notification', { session_id: SID, message: 'Claude needs your permission to use Bash' });
+  S.recordHookEvent('stop', {}); // no session id: ignored
+  const r = S.readHookEvents(start);
+  assert.deepEqual(r.events.map((e) => e.ev), ['prompt', 'notification']);
+  assert.equal(r.events[0].prompt, 'hello');
+  assert.equal(S.readHookEvents(r.offset).events.length, 0);
+});
+
+test('IDE windows: a chat maps to the window whose folder contains it (deepest wins)', async () => {
+  const ide = await import('../src/telegram/ide.mjs');
+  ide.heartbeat({ windowId: 'w1', folders: ['d:\\work'], claudeTabs: [] });
+  ide.heartbeat({ windowId: 'w2', folders: ['D:/work/CRM/'], claudeTabs: [{ label: 'Login page fix', active: true }] });
+  assert.equal(ide.windowFor('d:\\work\\CRM').windowId, 'w2');
+  assert.equal(ide.windowFor('d:\\work\\CRM\\src').windowId, 'w2');
+  assert.equal(ide.windowFor('d:\\work\\SAAS').windowId, 'w1');
+  assert.equal(ide.windowFor('e:\\other'), null);
+  assert.equal(ide.windowFolderName(ide.windowFor('d:\\work\\CRM')), 'CRM');
+});
+
+test('Telegram text: escaping and splitting at line breaks', async () => {
+  const { esc, chunks } = await import('../src/telegram/tg.mjs');
+  assert.equal(esc('<b> & </b>'), '&lt;b&gt; &amp; &lt;/b&gt;');
+  const long = Array.from({ length: 300 }, (_, i) => `line ${i} ${'x'.repeat(30)}`).join('\n');
+  const parts = chunks(long, 1000);
+  assert.ok(parts.every((p) => p.length <= 1000));
+  assert.equal(parts.join('\n'), long);
+});
+
+test('Claude helper runs from Telegram ask for permission through the approval tool', async () => {
+  const { ADAPTERS } = await import('../src/hub/adapters.mjs');
+  const a = ADAPTERS.claude.args({ sessionId: SID, fork: true, permission: 'ask', cwd: sb });
+  assert.ok(a.includes('--fork-session'));
+  assert.equal(a[a.indexOf('--permission-prompt-tool') + 1], 'mcp__agent-hub__telegram_approve');
+  assert.equal(a[a.indexOf('--permission-mode') + 1], 'acceptEdits');
+  const cfg = JSON.parse(fs.readFileSync(a[a.indexOf('--mcp-config') + 1], 'utf8'));
+  assert.deepEqual(Object.keys(cfg.mcpServers), ['agent-hub']);
+  assert.equal(ADAPTERS.claude.env({}, { id: 'ag_1' }).CAM_AGENT_ID, 'ag_1');
+});
+
+test('forks: a copy names its original; copies of a chat are found in its folder', () => {
+  const COPY = '1a2b3c4d-0000-4000-8000-0000000000c1';
+  fs.writeFileSync(path.join(proj, `${COPY}.jsonl`), [
+    { type: 'derived-from', v: 1, sessionId: COPY, sessions: [{ type: 'claude_code_session', id: SID, via: 'fork' }] },
+    { type: 'user', cwd: 'd:\work\CRM', timestamp: at(40), message: { content: 'continue' } },
+  ].map((r) => JSON.stringify(r)).join('\n') + '\n');
+  const COMPACT = '1a2b3c4d-0000-4000-8000-0000000000c2';
+  fs.writeFileSync(path.join(proj, `${COMPACT}.jsonl`), JSON.stringify({ type: 'derived-from', v: 1, sessionId: COMPACT, sessions: [{ id: SID, via: 'compact' }] }) + '\n');
+  assert.equal(S.forkOrigin(COPY), SID);
+  assert.equal(S.forkOrigin(SID), null, 'the original is not a copy');
+  assert.equal(S.forkOrigin(COMPACT), null, 'compaction is not a fork');
+  assert.deepEqual(S.forksOf(new Set([SID])).map((f) => f.id), [COPY]);
+});

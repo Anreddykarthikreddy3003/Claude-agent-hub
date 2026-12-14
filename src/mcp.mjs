@@ -118,6 +118,11 @@ const TOOLS = [
     inputSchema: { type: 'object', properties: { platform: { type: 'string' } }, required: ['platform'] },
   },
   {
+    name: 'telegram_approve',
+    description: 'Internal: permission prompt for Agent Hub runs started from Telegram. Asks the user in Telegram (Allow / Deny).',
+    inputSchema: { type: 'object', properties: { tool_name: { type: 'string' }, input: { type: 'object' }, tool_use_id: { type: 'string' } }, required: ['tool_name'] },
+  },
+  {
     name: 'set_priming',
     description: 'Turn 24/7 automatic session priming on or off.',
     inputSchema: { type: 'object', properties: { on: { type: 'boolean' } }, required: ['on'] },
@@ -170,6 +175,16 @@ async function callTool(name, args = {}) {
     case 'agent_set_model':
     case 'models_list':
       return hubTool(name, args);
+    case 'telegram_approve': {
+      const { hub } = await import('./hub/client.mjs');
+      let r;
+      try {
+        r = await hub('POST', '/api/telegram/approve', { agentId: process.env.CAM_AGENT_ID || null, tool_name: args.tool_name, input: args.input || {} }, { timeoutMs: 11 * 60e3 });
+      } catch (e) {
+        r = { behavior: 'deny', message: `Could not ask in Telegram: ${e.message}` };
+      }
+      return JSON.stringify(r);
+    }
     case 'set_priming':
       saveConfig({ ready: !!args.on });
       return `24/7 priming is now ${args.on ? 'ON' : 'OFF'}.`;

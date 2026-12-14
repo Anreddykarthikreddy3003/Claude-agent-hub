@@ -50,3 +50,12 @@ test('read-only Claude and Codex agents use their own read-only modes', () => {
   assert.match(x, /read-only/);
   assert.doesNotMatch(x, /danger-full-access/);
 });
+
+test('Claude: after an account switch the session continues in a copy (--fork-session)', () => {
+  const c = ADAPTERS.claude;
+  const same = c.args({ ...base, sessionId: 'abc', permission: 'read' });
+  assert.ok(same.includes('--resume') && !same.includes('--fork-session'));
+  const copy = c.args({ ...base, sessionId: 'abc', fork: true, permission: 'read' });
+  assert.deepEqual(copy.slice(copy.indexOf('--resume'), copy.indexOf('--resume') + 3), ['--resume', 'abc', '--fork-session']);
+  assert.ok(!c.args({ ...base, fork: true, permission: 'read' }).includes('--fork-session'), 'no session, nothing to copy');
+});

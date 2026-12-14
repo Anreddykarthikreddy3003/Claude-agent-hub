@@ -17,13 +17,14 @@ export const DEFAULT_CONFIG = {
   primeAll: true,
   /** Codex priming: only for accounts whose plan has a 5-hour window (weekly-only plans have nothing to prime). */
   primeCodex: false,
-  /** Switch away when the 5-hour session reaches this %. */
-  sessionSwitchAt: 95,
-  /** When a NEW chat starts and the active session is already past this %, switch then: a new chat has no
-   *  history to reread on the other account, so it is the cheapest moment (avoids a mid-chat switch soon after). */
-  newChatSwitchAt: 90,
+  /** Switch away when the 5-hour session reaches this %. Claude Code ties every chat (and its sub-agents) to the
+   *  account it started on, so each switch stops the open chats; switch only when the account is used up. */
+  sessionSwitchAt: 100,
+  /** Optional (off by default): when a NEW chat starts and the active session is already past this %, switch then.
+   *  Off because the switch also stops every other chat that is still open on the old account. */
+  newChatSwitchAt: null,
   /** Stop using an account when its weekly usage reaches this %. */
-  weeklyStopAt: 98,
+  weeklyStopAt: 100,
   /** Never switch TO an account with less than this % of its session left. */
   minSessionHeadroom: 10,
   /** Weekly "slack" (spare 5h windows before reset) at or below which an account is critical. */

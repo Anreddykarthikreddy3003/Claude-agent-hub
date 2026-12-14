@@ -6,6 +6,7 @@ import { autoSwitchIfNeeded, switchAtChatStart } from './switcher.mjs';
 import { ensureDaemon } from './daemon.mjs';
 import { fmtDur, fmtTime } from './util.mjs';
 import { publishStatus } from './report.mjs';
+import { recordHookEvent } from './telegram/sessions.mjs';
 
 const out = (obj) => process.stdout.write(JSON.stringify(obj));
 
@@ -26,12 +27,16 @@ const label = (n) => (n ? loadAccounts().find((a) => a.name === n)?.email || n :
 function switchedMsg(r, event) {
   const head = `🔄 Claude account switched ${label(r.from)} → ${label(r.to)} (${r.reason}).`;
   if (event === 'session-start') return `${head} This new chat starts on ${label(r.to)}, so nothing is lost.`;
-  return `${head} This chat keeps its full history. Claude's earlier private reasoning stays with ${label(r.from)}, so the next reply rereads the chat once (slower, more tokens). In a long chat, /compact first or start a new chat to save ${label(r.to)}'s quota. If this chat still reports a limit, start a new chat.`;
+  return `${head} Claude Code keeps each chat on the account it started on, so chats that are still open (and their sub-agents) stop with "this session can't continue on your current sign-in". To keep going in one, choose Continue in a copy (or type /fork): the copy has the full history and runs on ${label(r.to)}. New chats use ${label(r.to)} automatically.`;
 }
 
 export async function runHook(event) {
   if (process.env.CAM_INTERNAL) return; // our own priming runs
-  await drainStdin();
+  const raw = await drainStdin();
+  let input = null;
+  try { input = raw ? JSON.parse(raw) : null; } catch {}
+  recordHookEvent(event, input); // one local line for the Telegram remote (which chats are busy, replies, questions)
+  if (event === 'notification') return; // only recorded: Claude is waiting for the user
   if (loadConfig().enabled === false) return; // master switch off: the hooks do nothing
   try {
     ensureDaemon();

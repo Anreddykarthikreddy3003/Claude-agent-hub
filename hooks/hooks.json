@@ -1,24 +1,47 @@
 {
-  "description": "Claude Agent Hub: keeps account usage current and switches to the best account when the active one runs out.",
+  "description": "Claude Agent Hub: keeps account usage current, switches to the best account when the active one runs out, and tells the Telegram remote what each chat is doing.",
   "hooks": {
     "SessionStart": [
       {
         "hooks": [
-          { "type": "command", "command": "node \"${CLAUDE_PLUGIN_ROOT}/bin/cam.mjs\" hook session-start", "timeout": 20 }
+          {
+            "type": "command",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/bin/cam.mjs\" hook session-start",
+            "timeout": 20
+          }
         ]
       }
     ],
     "UserPromptSubmit": [
       {
         "hooks": [
-          { "type": "command", "command": "node \"${CLAUDE_PLUGIN_ROOT}/bin/cam.mjs\" hook prompt", "timeout": 30 }
+          {
+            "type": "command",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/bin/cam.mjs\" hook prompt",
+            "timeout": 30
+          }
         ]
       }
     ],
     "Stop": [
       {
         "hooks": [
-          { "type": "command", "command": "node \"${CLAUDE_PLUGIN_ROOT}/bin/cam.mjs\" hook stop", "timeout": 30 }
+          {
+            "type": "command",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/bin/cam.mjs\" hook stop",
+            "timeout": 30
+          }
+        ]
+      }
+    ],
+    "Notification": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/bin/cam.mjs\" hook notification",
+            "timeout": 10
+          }
         ]
       }
     ]

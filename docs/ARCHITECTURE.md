@@ -48,7 +48,7 @@ On Windows, `child.kill()` leaves the real CLI running under its Node wrapper, s
 ## Limits and recovery
 
 - Each adapter classifies failures as `limit`, `auth`, `model`, `transient` or `fatal`.
-- **Claude limit:** refresh usage, switch to the best available account, retry the same turn with `--resume`. If every account is limited, the agent waits until the earliest reset and the daemon resumes it.
+- **Claude limit:** refresh usage, switch to the best available account, retry the same turn with `--resume --fork-session` (Claude Code keeps a session on the account it started on, so it continues in a copy with the full history). If every account is limited, the agent waits until the earliest reset and the daemon resumes it.
 - **Other platforms:** move to another saved account of that platform if there is one, otherwise wait and retry with backoff (15, 30, then 60 minutes).
 - **Session gone** (expired, or not portable to the new account): start a new session with a recap built from `events.jsonl`: the original task, decisions and recent messages, capped at about 6k tokens.
 - **Stalls:** no output for 15 minutes ends the turn. This catches CLIs that retry provider errors silently forever.
@@ -75,7 +75,7 @@ Claude Code keeps its login in `~/.claude/.credentials.json`. Each saved account
 4. re-checks that the incoming token is still the one it verified, writes it into Claude Code's file without touching other keys (such as MCP logins), and updates the identity in `~/.claude.json`;
 5. keeps a backup of every file it changes.
 
-New chats use the new account immediately. A chat that was already open may keep the old login until a new chat starts.
+New chats use the new account immediately. Claude Code keeps a chat that was already open (and its sub-agents) on the account it started on: it stops with "this session can't continue on your current sign-in", and Continue in a copy (`/fork`) carries it on with the full history on the new account. This is why automatic switching waits until an account is used up.
 
 The ranking (`src/engine.mjs`) prefers, in order: an account that would otherwise waste weekly quota, one whose weekly reset is within 24 hours with at least 30% unused, the soonest 5-hour reset, the soonest weekly reset, then the most session left.
 

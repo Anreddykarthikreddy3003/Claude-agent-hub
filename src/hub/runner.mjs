@@ -8,7 +8,7 @@
  *  - lost session → a new session starts with a capped context recap, so nothing is lost
  */
 import fs from 'node:fs';
-import { hubEnabled, assertHubEnabled } from '../store.mjs';
+import { hubEnabled, assertHubEnabled, loadState } from '../store.mjs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { DATA } from '../paths.mjs';
@@ -94,7 +94,10 @@ function finishStatus(a, status, detail, extra = {}) {
   appendEvent(a.id, { kind: 'status', status, text: detail });
 }
 
-async function runTurn(id, message, { retry = 0 } = {}) {
+/** Claude Code refuses to continue a session on another account than the one it started on. */
+const OTHER_SIGNIN = /can.?t continue on your current sign-?in|another (account|sign-?in)'?s? session|session (belongs|started) (to|on) another/i;
+
+async function runTurn(id, message, { retry = 0, fork = false } = {}) {
   let a = getAgent(id);
   const ad = adapter(a.platform);
   if (ad.unsupported) return finishStatus(a, 'error', ad.unsupported, { lastError: ad.unsupported });
@@ -108,8 +111,13 @@ async function runTurn(id, message, { retry = 0 } = {}) {
   if (a.needsRecap) { prompt = buildRecap(a.id) + message; a.needsRecap = false; }
   const multi = PLATFORM_DEFS[a.platform] && !PLATFORM_DEFS[a.platform].swap;
   if (multi && !a.account) { a.account = preferredAccount(a.platform); saveAgent(a); }
+  // Claude helpers: a session stays on the account it started on. After an account switch, continue in a copy
+  // of the session (--fork-session): full history, new session id, on the account that is active now.
+  const claudeAcct = a.platform === 'claude' ? loadState().active || null : undefined;
+  if (a.platform === 'claude' && a.sessionId && !fork && a.sessionAccount && a.sessionAccount !== claudeAcct) fork = true;
+  if (fork && a.sessionId) appendEvent(a.id, { kind: 'system', text: 'The Claude account changed since this session started. Continuing in a copy of the session (full history) on the current account.' });
   const promptFile = ad.usesPromptFile ? tmpPromptFile(prompt) : null;
-  const args = ad.args({ sessionId: a.sessionId, model: a.model, permission: a.permission, cwd: a.cwd, prompt, promptFile, effort: a.effort });
+  const args = ad.args({ sessionId: a.sessionId, fork: fork && !!a.sessionId, model: a.model, permission: a.permission, cwd: a.cwd, prompt, promptFile, effort: a.effort });
   let env = ad.env ? ad.env({ ...process.env }, a) : { ...process.env };
   if (multi) env = { ...env, ...accountEnv(a.platform, a.account) };
 
@@ -139,7 +147,15 @@ async function runTurn(id, message, { retry = 0 } = {}) {
     for (const ev of ad.parse(j) || []) {
       if (ev.kind === 'delta') { delta += ev.text; continue; }
       flush();
-      if (ev.kind === 'session') { if (ev.id && ev.id !== a.sessionId) { a.sessionId = ev.id; saveAgent(a); } if (ev.model && !a.model) a.modelSeen = ev.model; continue; }
+      if (ev.kind === 'session') {
+        if (ev.id && (ev.id !== a.sessionId || (claudeAcct !== undefined && a.sessionAccount !== claudeAcct))) {
+          a.sessionId = ev.id;
+          if (claudeAcct !== undefined) a.sessionAccount = claudeAcct;
+          saveAgent(a);
+        }
+        if (ev.model && !a.model) a.modelSeen = ev.model;
+        continue;
+      }
       if (ev.kind === 'usage') { tokens.input += ev.input || 0; tokens.output += ev.output || 0; tokens.cached += ev.cached || 0; continue; }
       if (ev.kind === 'error') { errors.push(ev.text); continue; }
       if (ev.kind === 'final') { finalText = ev.text; continue; }
@@ -192,6 +208,16 @@ async function runTurn(id, message, { retry = 0 } = {}) {
   appendEvent(a.id, { kind: 'error', text: why, class: kind });
   appendLog('hub-turn-failed', { agent: a.name, platform: a.platform, kind, why: why.slice(0, 300) });
 
+  if (a.platform === 'claude' && a.sessionId && OTHER_SIGNIN.test(`${why}\n${stderr}`) && retry < 3) {
+    if (!fork) {
+      appendEvent(a.id, { kind: 'system', text: 'This session belongs to another Claude account. Retrying in a copy of the session on the current account.' });
+      return runTurn(id, message, { retry: retry + 1, fork: true });
+    }
+    Object.assign(a, { sessionId: null, sessionAccount: null, needsRecap: true });
+    saveAgent(a);
+    appendEvent(a.id, { kind: 'system', text: 'The session could not be continued on the current Claude account. Starting a new session with a context recap.' });
+    return runTurn(id, message, { retry: retry + 1 });
+  }
   if (kind === 'limit') return handleLimit(a, message, why);
   if (kind === 'auth') return finishStatus(a, 'needs-login', `${ad.label} needs you to log in. ${LOGIN_HINT[a.platform] || ''}`, { lastError: why, pending: { text: message } });
   if (kind === 'model') {
@@ -217,7 +243,7 @@ async function handleLimit(a, message, why) {
     if (st.active) await refreshUsage({ names: [st.active], maxAgeMs: 0 });
     const r = await autoSwitchIfNeeded(`hub: ${a.name} hit a limit`);
     if (r?.switched) {
-      appendEvent(a.id, { kind: 'system', text: `Claude limit reached. Switched account ${r.from ?? '?'} → ${r.to}. Continuing the same session.` });
+      appendEvent(a.id, { kind: 'system', text: `Claude limit reached. Switched account ${r.from ?? '?'} → ${r.to}. Continuing in a copy of the session on the new account.` });
       return runTurn(a.id, cont, { retry: 1 });
     }
     if (r?.frozen) {

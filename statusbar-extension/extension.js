@@ -360,6 +360,23 @@ function automationBox(acc) {
       '</div>' : '') +
     '</div>';
 }
+/** Telegram remote: set up, pair, settings. The token is typed in a VS Code input box, never in the page. */
+function telegramBox() {
+  const t = S.state?.telegram || {};
+  const wins = (S.state?.windows || []).length;
+  const sw = (key, on, title, desc) => '<div class="ci"><div class="grow"><div class="t">' + title + '</div><div class="d">' + desc + '</div></div><label class="switch" title="Turn ' + (on ? 'off' : 'on') + '"><input type="checkbox" data-tg="' + key + '"' + (on ? ' checked' : '') + '><span></span></label></div>';
+  if (!t.configured)
+    return '<div class="box checklist"><div class="ci"><div class="grow"><div class="t">Telegram remote <span class="badge b-idle">Not set up</span></div><div class="d">Read and run all your Claude chats from Telegram: every tab, window and folder, with replies, screenshots and automatic continuation after an account switch. Create a bot with @BotFather (/newbot) and paste its token.</div></div><button class="primary" data-act="tg-setup">Set up</button></div></div>';
+  if (!t.paired)
+    return '<div class="box checklist"><div class="ci"><div class="grow"><div class="t">Telegram remote <span class="badge b-warn">Waiting for pairing</span></div><div class="d">Open @' + esc(t.bot || 'your bot') + ' in Telegram and send it any message. It answers with a pairing code; enter it here. After that the bot answers only you.</div></div><button class="primary" data-act="tg-pair">Enter code</button><button data-act="tg-disconnect">Remove</button></div></div>';
+  return '<div class="box checklist">' +
+    '<div class="ci"><div class="grow"><div class="t">Telegram remote <span class="badge ' + (t.lastError ? 'b-err' : t.enabled ? 'b-ok' : 'b-idle') + '">' + (t.lastError ? 'Problem' : t.enabled ? 'Connected' : 'Off') + '</span></div><div class="d">@' + esc(t.bot || '') + ' · ' + esc(t.chat || '') + ' · ' + wins + ' IDE window' + (wins === 1 ? '' : 's') + ' reporting in.' + (t.lastError ? ' <span style="color:var(--err)">' + esc(t.lastError) + '</span>' : '') + ' Send /help to the bot for the commands.</div></div>' +
+    '<button data-act="tg-test">Send test</button><button data-act="tg-disconnect">Disconnect</button><label class="switch" title="Turn the remote ' + (t.enabled ? 'off' : 'on') + '"><input type="checkbox" data-tg="enabled"' + (t.enabled ? ' checked' : '') + '><span></span></label></div>' +
+    sw('replies', t.replies !== false, 'Send every reply', 'When any chat finishes a reply, it is posted to Telegram (in the chat’s topic when you use a group with Topics).') +
+    sw('tabMode', t.mode !== 'background', 'Type prompts into the open tab', 'A prompt from Telegram is typed into the chat’s tab and sent, so you see it on the screen too. Off: prompts run in the background.') +
+    sw('autoContinue', t.autoContinue !== false, 'Continue cut-off chats after a switch', 'Claude Code stops open chats when the account changes. Chats that were replying are continued in a copy on the new account and opened in a new tab.') +
+    '</div>';
+}
 function renderHome() {
   const st = S.state; const acc = st.accounts; const agents = st.agents || [];
   const act = acc?.accounts?.find((a) => a.active);
@@ -392,6 +409,7 @@ function renderHome() {
   h += '<div class="quick"><button data-act="add-account" data-p="' + esc(S.acctPlat) + '">Add an account</button><button data-act="open-chat">Open Claude chat</button></div>';
 
   h += '<h3>Automation</h3>' + automationBox(acc);
+  h += '<h3>Telegram</h3>' + telegramBox();
 
   h += '<h3>Platforms</h3><div class="box checklist">';
   for (const p of PLAT_ORDER) {
@@ -655,7 +673,7 @@ function renderHelp() {
       '<b>Codex, Hermes, Kimi, OpenCode</b>: each account is its own login. <b>Use for new agents</b> picks the default; when an agent hits a limit it moves to your next signed-in account automatically.',
       '<b>Antigravity (agy)</b>: agy holds one login at a time. <b>Make active</b> chooses which one. Adding an account saves your current login first; if you close the sign-in without finishing, your previous login is restored.',
       '<b>Pause</b> takes an account out of rotation without deleting it. <b>Remove</b> deletes its saved login from this computer.',
-      '<b>Force switch</b> appears on a Claude account that is past the automatic limits (5-hour ≥ 95% or weekly ≥ 98%). Use it to spend the last few percent: Claude Code stays on that account until it reaches 100%, then switches automatically. <b>Release hold</b> hands control back to automatic switching earlier. In a terminal: <span class="mono">cam switch &lt;name&gt; --force</span>.',
+      '<b>Force switch</b> appears on a Claude account that is past the automatic limits (by default, used up; lower them with sessionSwitchAt / weeklyStopAt). Use it to spend the last few percent: Claude Code stays on that account until it reaches 100%, then switches automatically. <b>Release hold</b> hands control back to automatic switching earlier. In a terminal: <span class="mono">cam switch &lt;name&gt; --force</span>.',
       '<b>↻ Refresh</b> (top-right of each platform) fetches live usage and sign-in status right now. Without it, everything updates by itself every few minutes.',
       '<b>Home → Automation</b>: turn <b>Background monitoring</b>, <b>Automatic account switching</b> and <b>Session priming</b> on or off, the main priming switch and one per platform (Claude, Codex). Antigravity, Hermes, Kimi and OpenCode can’t be primed: their limits don’t start from a “hi”.',
       'Usage bars: Claude (5-hour + weekly), Codex (weekly), Antigravity (quota per model family). Green &lt; 60 %, amber 60-85 %, red ≥ 85 %. Other platforms don’t publish limits.',
@@ -811,9 +829,20 @@ document.addEventListener('click', (e) => {
     case 'copy': return post({ cmd: 'copy', text: t.dataset.text });
     case 'acct-refresh': S.refreshing[t.dataset.p] = true; render(); return post({ cmd: 'acct-refresh', platform: t.dataset.p });
     case 'open-chat': return post({ cmd: 'open-chat' });
+    case 'tg-setup': return post({ cmd: 'tg-setup' });
+    case 'tg-pair': return post({ cmd: 'tg-pair' });
+    case 'tg-test': return post({ cmd: 'tg-test' });
+    case 'tg-disconnect': return post({ cmd: 'tg-disconnect' });
   }
 });
 document.addEventListener('change', (e) => {
+  if (e.target.dataset?.tg) {
+    const key = e.target.dataset.tg, on = e.target.checked;
+    const body = key === 'tabMode' ? { mode: on ? 'tab' : 'background' } : { [key]: on };
+    if (S.state?.telegram) Object.assign(S.state.telegram, body);
+    render();
+    return post({ cmd: 'tg-settings', body });
+  }
   if (e.target.dataset?.setting) {
     const key = e.target.dataset.setting, on = e.target.checked;
     if (S.state?.accounts) S.state.accounts[key] = on; // optimistic: flips immediately
@@ -834,6 +863,7 @@ window.addEventListener('message', (m) => {
   else if (d.type === 'event') { const arr = S.events[d.agentId]; if (arr) { arr.push(d.event); if (arr.length > 1500) arr.splice(0, arr.length - 1500); } if (S.tab === 'agents' && S.sel === d.agentId) render(); }
   else if (d.type === 'agent') { if (!S.state) return; const i = S.state.agents.findIndex((a) => a.id === d.agent.id); if (d.agent.status === 'removed') { if (i >= 0) S.state.agents.splice(i, 1); } else if (i >= 0) S.state.agents[i] = d.agent; else S.state.agents.push(d.agent); if (S.tab !== 'logs' && S.tab !== 'platforms') render(); else renderHeader(); }
   else if (d.type === 'link') { if (S.state) { S.state.links.push(d.link); if (S.tab === 'map') render(); } }
+  else if (d.type === 'telegram') { if (S.state) { S.state.telegram = d.data; if (S.tab === 'home') render(); } }
   else if (d.type === 'accounts') { if (S.state) { S.state.accounts = d.accounts; if (S.tab === 'accounts') render(); else renderHeader(); } }
   else if (d.type === 'models') { S.models[d.platform] = d.models; if (S.newForm) { const v = $('f-model')?.value; render(); if ($('f-model')) $('f-model').value = v || ''; } }
   else if (d.type === 'models-table') { S.modelTable = { platform: d.platform, agent: d.agent || null, html: modelsHtml(d.models), cachedAt: d.cachedAt || null }; if (d.models) S.models[d.platform] = d.models; render(); }
@@ -965,9 +995,58 @@ function activate(ctx) {
       }
       if (data.status === 'needs-login' || data.status === 'error') vscode.window.showWarningMessage(`Agent ${data.name}: ${String(data.statusDetail || data.status).split('\n')[0]}`, 'Open').then((p) => p && openPanel(false).then(() => broadcast({ type: 'select', id: data.id })));
     } else if (type === 'link') broadcast({ type: 'link', link: data });
+    else if (type === 'ide') { if (data.windowId === vscode.env.sessionId) runIdeCommand(data); }
+    else if (type === 'telegram') { if (state) state.telegram = data; broadcast({ type: 'telegram', data }); }
     else if (type === 'accounts') { if (state) state.accounts = data; broadcast({ type: 'accounts', accounts: data }); paintStatus(); }
     else if (type === 'platformAccounts') { if (state) state.platformAccounts = data; broadcast({ type: 'platformAccounts', data }); paintStatus(); }
   }, (ok) => { if (ok !== live) { live = ok; broadcast({ type: 'live', live }); if (ok) refreshState(); paintStatus(); } });
+
+  // ── IDE bridge for the Telegram remote: this window's folders and Claude tabs, and commands for it ──
+  const isClaudeTab = (tab) => tab?.input instanceof vscode.TabInputWebview && /claude/i.test(tab.input.viewType || '');
+  function windowInfo() {
+    const tabs = [];
+    for (const g of vscode.window.tabGroups.all) for (const t of g.tabs) if (isClaudeTab(t)) tabs.push({ label: t.label, active: t.isActive && g.isActive });
+    return { windowId: vscode.env.sessionId, app: vscode.env.appName, folders: (vscode.workspace.workspaceFolders || []).map((f) => f.uri.fsPath), focused: vscode.window.state.focused, claudeTabs: tabs };
+  }
+  let beatTimer = null;
+  const beat = () => { clearTimeout(beatTimer); beatTimer = setTimeout(() => api('POST', '/api/ide/heartbeat', windowInfo(), 5000).catch(() => {}), 300); };
+  const claudeActive = () => isClaudeTab(vscode.window.tabGroups.activeTabGroup?.activeTab);
+  let savedClipboard = null; // the user's clipboard while a prompt from Telegram is pasted
+  async function runIdeCommand(c) {
+    let r = { ok: true };
+    try {
+      if (c.type === 'open' || c.type === 'reveal') {
+        // Claude Code's own command: open (or reveal) a chat in a tab; a prompt goes into its input box, unsent.
+        await vscode.commands.executeCommand('claude-vscode.editor.open', c.sessionId || undefined, c.type === 'open' ? c.prompt || undefined : undefined);
+        await new Promise((res) => setTimeout(res, c.type === 'open' ? 1500 : 600));
+        r = { ok: true, claudeActive: claudeActive() };
+      } else if (c.type === 'focus-input') {
+        await vscode.commands.executeCommand('claude-vscode.focus');
+        await new Promise((res) => setTimeout(res, 350));
+        r = { ok: true, focused: vscode.window.state.focused, claudeActive: claudeActive() };
+      } else if (c.type === 'clipboard-set') {
+        if (savedClipboard === null) savedClipboard = await vscode.env.clipboard.readText();
+        await vscode.env.clipboard.writeText(String(c.text || ''));
+        r = { ok: true };
+      } else if (c.type === 'clipboard-restore') {
+        if (savedClipboard !== null) { await vscode.env.clipboard.writeText(savedClipboard); savedClipboard = null; }
+        r = { ok: true };
+      } else if (c.type === 'check') {
+        r = { ok: true, focused: vscode.window.state.focused, claudeActive: claudeActive() };
+      } else r = { ok: false, error: `unknown command ${c.type}` };
+    } catch (e) { r = { ok: false, error: e.message }; }
+    api('POST', '/api/ide/result', { id: c.id, ...r }, 5000).catch(() => {});
+    beat();
+  }
+  ctx.subscriptions.push(
+    vscode.window.tabGroups.onDidChangeTabs(beat),
+    vscode.window.tabGroups.onDidChangeTabGroups(beat),
+    vscode.window.onDidChangeWindowState(beat),
+    vscode.workspace.onDidChangeWorkspaceFolders(beat),
+  );
+  const beatEvery = setInterval(beat, 15000);
+  ctx.subscriptions.push({ dispose: () => clearInterval(beatEvery) });
+  beat();
 
   async function onMessage(w, m) {
     try {
@@ -1031,6 +1110,27 @@ function activate(ctx) {
           } catch (e) {
             return w.postMessage({ type: 'refreshed', platform: m.platform, ok: false, error: e.message });
           }
+        }
+        case 'tg-setup': {
+          const token = await vscode.window.showInputBox({ title: 'Telegram bot token', prompt: 'From @BotFather (/newbot). It looks like 123456789:AAH… It is stored only on this computer.', password: true, ignoreFocusOut: true });
+          if (!token) return;
+          const r = await api('POST', '/api/telegram/setup', { token });
+          vscode.window.showInformationMessage(`Connected to @${r.bot}. Now send any message to @${r.bot} in Telegram; it answers with a pairing code. Then click Enter code.`);
+          return refreshState();
+        }
+        case 'tg-pair': {
+          const code = await vscode.window.showInputBox({ title: 'Telegram pairing code', prompt: 'The 6-character code the bot sent you', ignoreFocusOut: true });
+          if (!code) return;
+          await api('POST', '/api/telegram/pair', { code });
+          vscode.window.showInformationMessage('Telegram paired. The bot now answers only you.');
+          return refreshState();
+        }
+        case 'tg-test': await api('POST', '/api/telegram/test'); return w.postMessage({ type: 'toast', text: 'Test message sent to Telegram.' });
+        case 'tg-settings': await api('POST', '/api/telegram/settings', m.body); return refreshState();
+        case 'tg-disconnect': {
+          const ok = await vscode.window.showWarningMessage('Disconnect Telegram? The bot stops answering and its token is removed from this computer.', { modal: true }, 'Disconnect');
+          if (ok) { await api('POST', '/api/telegram/disconnect'); refreshState(); }
+          return;
         }
         case 'setting': {
           try {

@@ -10,6 +10,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { resolveClaude } from '../claude.mjs';
+import { DATA, BIN } from '../paths.mjs';
 import { resolveCodex } from '../codex.mjs';
 import { loadConfig, saveConfig } from '../store.mjs';
 
@@ -78,24 +79,37 @@ export function classify(text = '') {
   return 'fatal';
 }
 
+/** MCP config with only the Agent Hub server, for the Telegram approval tool. */
+function approvalMcpConfig() {
+  const f = path.join(DATA, 'telegram', 'approval-mcp.json');
+  const want = JSON.stringify({ mcpServers: { 'agent-hub': { command: process.execPath, args: [BIN, 'mcp'] } } });
+  try { if (fs.readFileSync(f, 'utf8') === want) return f; } catch {}
+  fs.mkdirSync(path.dirname(f), { recursive: true });
+  fs.writeFileSync(f, want);
+  return f;
+}
+
 // ───────────────────────────── Claude Code ─────────────────────────────
 const claude = {
   id: 'claude',
   label: 'Claude Code',
   defaultModel: null, // whatever the account's default is
   resolve: () => ({ cmd: resolveClaude(), pre: [] }),
-  args({ sessionId, model, permission }) {
+  args({ sessionId, fork, model, permission }) {
     const a = ['-p', '--output-format', 'stream-json', '--verbose', '--strict-mcp-config'];
     if (sessionId) a.push('--resume', sessionId);
+    if (sessionId && fork) a.push('--fork-session');
     if (model) a.push('--model', model);
     if (permission === 'read') a.push('--permission-mode', 'dontAsk', '--allowedTools', 'Read Grep Glob WebSearch WebFetch');
     else if (permission === 'edit') a.push('--permission-mode', 'acceptEdits');
     else if (permission === 'full') a.push('--permission-mode', 'bypassPermissions');
+    // Telegram runs: edits are allowed, anything else is asked in Telegram (Allow / Deny) through our MCP tool.
+    else if (permission === 'ask') a.push('--permission-mode', 'acceptEdits', '--mcp-config', approvalMcpConfig(), '--permission-prompt-tool', 'mcp__agent-hub__telegram_approve');
     return a;
   },
   stdin: (prompt) => prompt,
   // Run on whichever Claude account is active now; skip our own hooks inside helper turns.
-  env: (env) => { delete env.CLAUDE_CONFIG_DIR; if (process.env.CAM_MAIN_CONFIG_DIR) env.CLAUDE_CONFIG_DIR = process.env.CAM_MAIN_CONFIG_DIR; env.CAM_INTERNAL = '1'; return env; },
+  env: (env, agent) => { delete env.CLAUDE_CONFIG_DIR; if (process.env.CAM_MAIN_CONFIG_DIR) env.CLAUDE_CONFIG_DIR = process.env.CAM_MAIN_CONFIG_DIR; env.CAM_INTERNAL = '1'; if (agent?.id) env.CAM_AGENT_ID = agent.id; return env; },
   parse(j) {
     const out = [];
     if (j.type === 'system' && j.subtype === 'init') return [{ kind: 'session', id: j.session_id, model: j.model }];

@@ -14,7 +14,7 @@ Accounts (log in once per account):
 
 Everyday:
   cam status                       same as "cam accounts"
-  cam switch [name] [--force]      switch now (no name = best); --force: use it past 95%/98% and hold it until 100%
+  cam switch [name] [--force]      switch now (no name = best); --force: use it past the switch limits and hold it until 100%
   cam on | cam off                 master switch: run the Agent Hub or pause everything it does
   cam freeze                       stay on the active account, even at its limits, until unfreeze
   cam unfreeze                     end the freeze; automatic switching takes over again
@@ -24,6 +24,14 @@ Everyday:
   cam ready on|off                 24/7 automatic priming ("hi") on/off
   cam prime <name>                 send the priming "hi" to one account now
   cam log [n]                      recent events (switches, primes, alerts)
+
+Telegram remote (all chats, every tab / window / folder):
+  cam telegram                     status
+  cam telegram setup <token>       connect a bot from @BotFather (the dashboard asks without showing the token)
+  cam telegram pair <code>         enter the code the bot sent you; then it answers only you
+  cam telegram on|off|test         turn the remote on / off, send a test message
+  cam telegram mode tab|background type prompts into the open tab, or run them in the background
+  cam telegram disconnect          forget the bot and the pairing
 
 Setup:
   cam install                      background service + status line + plugin
@@ -177,6 +185,23 @@ async function main() {
       await Promise.race([runHook(arg || 'unknown'), new Promise((r) => setTimeout(() => { timedOut = true; r(); }, 15000).unref())]);
       if (timedOut) process.exit(0);
       return;
+    }
+
+    case 'telegram': {
+      const { hub } = await import('../src/hub/client.mjs');
+      const show = (t) => console.log(!t.configured ? 'Telegram remote: not set up. Create a bot with @BotFather, then: cam telegram setup <token>'
+        : !t.paired ? `Telegram remote: @${t.bot}, waiting for pairing. Send any message to @${t.bot}, then: cam telegram pair <code>`
+        : `Telegram remote: @${t.bot} · ${t.chat} · ${t.enabled ? 'on' : 'off'} · mode ${t.mode} · replies ${t.replies ? 'on' : 'off'} · auto-continue ${t.autoContinue ? 'on' : 'off'}${t.lastError ? `
+Problem: ${t.lastError}` : ''}`);
+      const sub = arg || 'status';
+      if (sub === 'status') return show(await hub('GET', '/api/telegram'));
+      if (sub === 'setup') return show(await hub('POST', '/api/telegram/setup', { token: rest[1] }));
+      if (sub === 'pair') return show(await hub('POST', '/api/telegram/pair', { code: rest[1] }));
+      if (sub === 'on' || sub === 'off') return show(await hub('POST', '/api/telegram/settings', { enabled: sub === 'on' }));
+      if (sub === 'mode') return show(await hub('POST', '/api/telegram/settings', { mode: rest[1] }));
+      if (sub === 'test') { await hub('POST', '/api/telegram/test'); return console.log('Test message sent.'); }
+      if (sub === 'disconnect') return show(await hub('POST', '/api/telegram/disconnect'));
+      throw new Error('Usage: cam telegram [status|setup <token>|pair <code>|on|off|test|mode tab|background|disconnect]');
     }
 
     case 'statusline': {

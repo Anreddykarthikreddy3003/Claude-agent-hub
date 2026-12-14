@@ -15,7 +15,7 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const tok = (n) => ({ claudeAiOauth: { accessToken: `at-${n}`, refreshToken: `rt-${n}`, expiresAt: Date.now() + 8 * 3600e3, scopes: [], subscriptionType: 'pro' } });
 const oa = (n) => ({ oauthAccount: { accountUuid: `uuid-${n}`, emailAddress: `${n.toLowerCase()}@example.com` } });
 
-function sandbox({ mainCreds = { ...tok('A'), mcpOAuth: { keep: 'me' } }, mainMeta = oa('A') } = {}) {
+function sandbox({ mainCreds = { ...tok('A'), mcpOAuth: { keep: 'me' } }, mainMeta = oa('A'), cfg = null } = {}) {
   const sb = fs.mkdtempSync(path.join(os.tmpdir(), 'cam-sw-'));
   const data = path.join(sb, 'data');
   const main = path.join(sb, 'main');
@@ -26,7 +26,8 @@ function sandbox({ mainCreds = { ...tok('A'), mcpOAuth: { keep: 'me' } }, mainMe
     fs.writeFileSync(path.join(data, 'slots', n, '.claude.json'), JSON.stringify(oa(n)));
   }
   fs.writeFileSync(path.join(data, 'accounts.json'), JSON.stringify({ accounts: ['A', 'B'].map((n) => ({ name: n, uuid: `uuid-${n}`, email: `${n.toLowerCase()}@example.com`, paused: false })) }));
-  fs.writeFileSync(path.join(data, 'config.json'), JSON.stringify({ ready: false, notifications: false }));
+  // Thresholds set as a user could set them, to exercise the switching logic (defaults: 100%, new-chat switch off).
+  fs.writeFileSync(path.join(data, 'config.json'), JSON.stringify(cfg || { ready: false, notifications: false, sessionSwitchAt: 95, weeklyStopAt: 98, newChatSwitchAt: 90 }));
   if (mainCreds !== undefined) fs.writeFileSync(path.join(main, '.credentials.json'), typeof mainCreds === 'string' ? mainCreds : JSON.stringify(mainCreds));
   fs.writeFileSync(path.join(main, '.claude.json'), JSON.stringify({ ...mainMeta, projects: { x: 1 } }));
   return { sb, data, main };
@@ -247,6 +248,16 @@ test('new chat: no early switch below 90%, when the other account is not clearly
   assert.equal(run(sb, CHAT).switched, false, 'held account');
   sb = sandbox(); chatState(sb, 92, 10, { lastSwitch: { from: 'B', to: 'A', at: Date.now() - 30e3, reason: 'test' } });
   assert.equal(run(sb, CHAT).switched, false, 'just switched');
+});
+
+test('default settings: no switch before 100%, no new-chat switch, switch at 100%', () => {
+  const sb = sandbox({ cfg: { ready: false, notifications: false } });
+  chatState(sb, 99, 5);
+  assert.equal(run(sb, CHAT).switched, false, 'new-chat switch is off by default');
+  assert.equal(run(sb, AUTO2).switched, false, '99%: stay');
+  chatState(sb, 100, 5);
+  const r = run(sb, AUTO2);
+  assert.equal(r.switched, true, '100%: switch');
 });
 
 // ── priming loop: no second "hi" while Anthropic's numbers lag the first one ──

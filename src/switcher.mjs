@@ -176,7 +176,7 @@ export async function unfreeze() {
 }
 
 /**
- * Force-switch: use an account even though it is past the normal thresholds (e.g. 98% weekly).
+ * Force-switch: use an account even though it is past the normal thresholds (when sessionSwitchAt / weeklyStopAt are set below 100).
  * It is then held until it reaches 100% (or becomes unusable); after that automatic switching resumes.
  */
 export async function forceSwitch(target) {
@@ -203,13 +203,13 @@ export async function releaseForced() {
  */
 export async function switchAtChatStart() {
   const cfg = loadConfig();
-  if (cfg.autoSwitch === false) return null;
+  if (cfg.autoSwitch === false || !(Number(cfg.newChatSwitchAt) > 0)) return null; // off unless newChatSwitchAt is set
   const { st, views, now } = snapshot();
   const active = st.active;
   if (st.frozen || !active || st.forced?.name === active) return null;
   if (st.lastSwitch?.at && now - st.lastSwitch.at < 2 * 60e3) return null;
   const av = views.find((v) => v.name === active);
-  if (!av || av.status !== 'ok' || av.five.util < (cfg.newChatSwitchAt ?? 90)) return null;
+  if (!av || av.status !== 'ok' || av.five.util < Number(cfg.newChatSwitchAt)) return null;
   const best = rankViews(views.filter((v) => v.name !== active))[0];
   if (!best || best.five.util > av.five.util - 30) return null; // only when it is clearly better
   try {
@@ -240,7 +240,7 @@ export async function autoSwitchIfNeeded(source = 'auto') {
   if (!active && readOauth(MAIN_CREDS)) return null; // Claude Code is on an unmanaged login: leave it alone
   const av = views.find((v) => v.name === active);
   // Forced account: the user chose it on purpose (e.g. to use the last 2% of a week). Hold it until it is
-  // really used up (100% session or weekly) or unusable, instead of leaving at the usual 95% / 98% thresholds.
+  // really used up (100% session or weekly) or unusable, instead of leaving at the configured switch thresholds.
   if (active && st.forced?.name === active) {
     const exhausted = !av || av.status === 'paused' || av.status === 'needs-login' || av.five.util >= 100 || av.week.util >= 100;
     if (!exhausted) return null;
@@ -266,7 +266,7 @@ export async function autoSwitchIfNeeded(source = 'auto') {
   const reason = switchReason(av);
   try {
     const r = await switchTo(best.name, `${reason} (${source})`);
-    if (r.changed) notify(`Claude account → ${best.email || best.name}`, `${reason}. ${best.email || best.name}: ${whyBest(best)}.`);
+    if (r.changed) notify(`Claude account → ${best.email || best.name}`, `${reason}. ${best.email || best.name}: ${whyBest(best)}. Open chats stay on the old account: use Continue in a copy (/fork) to go on.`);
     return { switched: r.changed, ...r, why: whyBest(best) };
   } catch (e) {
     appendLog('switch-deferred', { to: best.name, error: e.message });

@@ -15,6 +15,8 @@ import { send, stop, retry, isRunning } from './runner.mjs';
 import { PLATFORMS, probePlatform, adapter } from './adapters.mjs';
 import { listModels, resolveModel, modelsCachedAt, warmModelCache } from './models.mjs';
 import { testAccount, lastTests } from '../acctest.mjs';
+import { heartbeat, ideResult, listWindows } from '../telegram/ide.mjs';
+import * as telegram from '../telegram/bridge.mjs';
 import { allPlatformAccounts, refreshPlatformUsage, PLATFORM_DEFS, captureSwapLogins, prepareLogin, setPreferred, setPausedAccount, activateSwap, removeAccount as removePlatformAccount } from '../platforms.mjs';
 
 // Installed CLIs + versions: probed asynchronously (in parallel) and cached; never blocks a request.
@@ -100,6 +102,8 @@ export function stateSnapshot() {
     platformAccounts: allPlatformAccounts(),
     claudeChats: claudeChats(),
     tests: lastTests(),
+    telegram: telegram.status(),
+    windows: listWindows().map((w) => ({ folders: w.folders, claudeTabs: w.claudeTabs.length })),
   };
 }
 
@@ -129,6 +133,21 @@ export async function createAndStart(b) {
 
 const routes = [
   ['GET', /^\/api\/health$/, () => ({ ok: true, pid: process.pid })],
+  // ── IDE windows (each window's extension) ──
+  ['POST', /^\/api\/ide\/heartbeat$/, (_m, _q, b) => heartbeat(b)],
+  ['POST', /^\/api\/ide\/result$/, (_m, _q, b) => ideResult(b)],
+  ['GET', /^\/api\/ide\/windows$/, () => listWindows()],
+  // Diagnostics and tests: one command to one window, or the whole "type into a tab" sequence.
+  ['POST', /^\/api\/ide\/command$/, async (_m, _q, b) => (await import('../telegram/ide.mjs')).ideCommand(b.windowId, b.type, b.args || {})],
+  ['POST', /^\/api\/ide\/type$/, async (_m, _q, b) => (await import('../telegram/ide.mjs')).typeIntoTab({ sessionId: b.sessionId || null, cwd: b.cwd, prompt: b.prompt })],
+  // ── Telegram remote ──
+  ['GET', /^\/api\/telegram$/, () => telegram.status()],
+  ['POST', /^\/api\/telegram\/setup$/, (_m, _q, b) => telegram.setup(b.token)],
+  ['POST', /^\/api\/telegram\/pair$/, (_m, _q, b) => telegram.pair(b.code)],
+  ['POST', /^\/api\/telegram\/settings$/, (_m, _q, b) => telegram.settings(b)],
+  ['POST', /^\/api\/telegram\/disconnect$/, () => telegram.disconnect()],
+  ['POST', /^\/api\/telegram\/test$/, () => telegram.test()],
+  ['POST', /^\/api\/telegram\/approve$/, (_m, _q, b) => telegram.approve(b)],
   ['GET', /^\/api\/state$/, async (_m, q) => { if (q.get('refresh') === '1' || !platformCache.list.length) await refreshPlatforms(); return stateSnapshot(); }],
   ['GET', /^\/api\/agents$/, () => listAgents().filter((a) => a.status !== 'removed').map(agentView)],
   ['POST', /^\/api\/agents$/, async (_m, _q, b) => createAndStart(b)],
@@ -238,6 +257,8 @@ export function startServer() {
   bus.on('accountsChanged', () => push('accounts', statusJson()));
   bus.on('event', (e) => push('event', e));
   bus.on('link', (l) => push('link', l));
+  bus.on('ide', (c) => push('ide', c)); // commands for one IDE window (it checks windowId)
+  bus.on('telegram', (t) => push('telegram', t));
   const beat = setInterval(() => push('ping', { t: Date.now() }), 25000);
   beat.unref();
   server.on('error', (e) => appendLog('hub-server-error', { error: e.message }));

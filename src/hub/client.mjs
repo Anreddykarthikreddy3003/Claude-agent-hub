@@ -3,11 +3,11 @@ import http from 'node:http';
 import { readJson, sleep } from '../util.mjs';
 import { HUB_INFO } from './store.mjs';
 
-function request(info, method, path, body) {
+function request(info, method, path, body, timeoutMs = 120000) {
   return new Promise((resolve, reject) => {
     const data = body ? JSON.stringify(body) : null;
     const req = http.request(
-      { host: '127.0.0.1', port: info.port, method, path, timeout: 120000, headers: { Authorization: `Bearer ${info.token}`, 'Content-Type': 'application/json', ...(data ? { 'Content-Length': Buffer.byteLength(data) } : {}) } },
+      { host: '127.0.0.1', port: info.port, method, path, timeout: timeoutMs, headers: { Authorization: `Bearer ${info.token}`, 'Content-Type': 'application/json', ...(data ? { 'Content-Length': Buffer.byteLength(data) } : {}) } },
       (res) => {
         let s = '';
         res.on('data', (d) => (s += d));
@@ -26,12 +26,12 @@ function request(info, method, path, body) {
   });
 }
 
-export async function hub(method, path, body) {
+export async function hub(method, path, body, { timeoutMs } = {}) {
   for (let attempt = 0; attempt < 12; attempt++) {
     const info = readJson(HUB_INFO, null);
     if (info?.port) {
       try {
-        return await request(info, method, path, body);
+        return await request(info, method, path, body, timeoutMs);
       } catch (e) {
         if (e.status) throw e; // a real API error: don't retry
       }
