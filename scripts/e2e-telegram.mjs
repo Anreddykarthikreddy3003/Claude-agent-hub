@@ -270,6 +270,23 @@ try {
     return `delivered to ${sid.slice(0, 8)}, not to the newer chat in front`;
   });
 
+  await step('a chat waiting for a permission answer is never typed into', async () => {
+    // What the plugin's Notification hook records when Claude shows a permission dialog in that tab.
+    const rec = (ev, extra = {}) => fs.appendFileSync(EVENTS, JSON.stringify({ t: Date.now(), ev, sid, cwd: FOLDER, ...extra }) + '\n');
+    rec('notification', { msg: 'Claude needs your permission to use Bash' });
+    await sleep(4000); // the bot reads hook events every 3 s
+    let n = sent.length;
+    const mark = eventsEnd();
+    userSay('Reply with exactly the word BLOCKED and nothing else.', chatMsg.id);
+    must(await waitSent((x) => testChat(x) && /waiting for an answer/.test(x.text || ''), 20000, n), 'the bot did not refuse');
+    must(!(await promptedChat('BLOCKED', mark, 6000)), 'the prompt was typed into the asking chat');
+    rec('stop'); // the dialog was answered and the turn ended
+    await sleep(4000);
+    const got = await sendAndCheck('Reply with exactly the word UNBLOCKED and nothing else.', chatMsg.id, 'UNBLOCKED');
+    must(got === sid, 'not delivered after the dialog ended');
+    return 'refused while asking, delivered afterwards';
+  });
+
   await step('screenshot of the chat tab', async () => {
     must(sid, 'no chat');
     const n = sent.length;
@@ -284,7 +301,7 @@ try {
   await step('/read shows the conversation', async () => {
     const n = sent.length;
     userSay('/read 4', chatMsg.id);
-    const m = must(await waitSent((x) => testChat(x) && /PONG2/.test(x.text || '') && /🧑/.test(x.text || ''), 15000, n), 'no chat text');
+    const m = must(await waitSent((x) => testChat(x) && /UNBLOCKED/.test(x.text || '') && /🧑/.test(x.text || ''), 15000, n), 'no chat text');
     return `${m.text.split('\n\n').length} messages`;
   });
 
@@ -310,6 +327,7 @@ try {
     userSay(`/bg Use the Bash tool to run exactly: node -e "console.log('agent-hub-e2e-ok')"   Then reply with its output only.`, chatMsg.id);
     const q = must(await waitSent((x) => testChat(x) && (/wants to use/.test(x.text || '') || /⚠️/.test(x.text || '')), 240000, n), 'no question');
     must(/wants to use/.test(q.text), q.text.slice(0, 300));
+    must(/"command": "node -e/.test(q.text), 'the complete request is not shown');
     const allow = q.markup.inline_keyboard.flat().find((b) => /^a:\w+:y$/.test(b.callback_data));
     userClick(allow.callback_data);
     const m = must(await waitSent((x) => testChat(x) && /agent-hub-e2e-ok/.test(x.text || '') && /🤖/.test(x.text || ''), 240000, n), 'no reply after Allow');

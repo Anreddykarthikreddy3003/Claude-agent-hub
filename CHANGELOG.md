@@ -14,7 +14,9 @@ All notable changes to this project are listed here. The format follows [Keep a 
   - After an account switch, chats that were cut off mid-reply continue in a copy on the new account by themselves.
   - A chat and all its copies (made by the bot, by Claude Code after a switch, or with /fork in the IDE) count as one chat: prompts go to the copy that was active last, normally the newest one in its new tab, and replies of every copy land in the same Telegram topic.
   - Prompts reach any chat, also an older one whose tab is not in front. Keys are only pressed while that window is in front and its Claude input has the focus (up to 3 tries); otherwise the prompt runs in the background instead.
-  - Background runs may edit files; other tools ask in Telegram (Allow / Deny) through a new approval tool.
+  - Background runs may edit files; other tools ask in Telegram (Allow / Deny) through a new approval tool. The question shows the complete request (as an attached file when it is long); if it cannot be shown, it is denied.
+  - A chat that shows a permission or question dialog in its tab is never typed into (Enter could answer the dialog); the bot says so and offers Screenshot, Enter and Esc. Enter / Esc buttons act on exactly the chat they belong to.
+  - Turning the remote off stops it at once: nothing more is run or sent. A changed permission setting also applies to helper agents made earlier.
   - `/new <folder> <prompt>`, `/screen`, `/key`, `/stop`, `/continue`, `/bg`, and the account commands `/status`, `/switch`, `/freeze`, `/unfreeze`, `/on`, `/off`, `/agents`.
 - `scripts/e2e-telegram.mjs`: live end-to-end test of the Telegram remote on Windows (fake Telegram API, a real IDE window, real chats and copies; restores everything afterwards).
 - The plugin also listens to Claude Code's Notification hook (Claude is waiting for you) and records, per chat, when a prompt was sent and a reply finished, for the Telegram remote. Nothing leaves the computer unless the remote is set up.

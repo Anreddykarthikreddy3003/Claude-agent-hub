@@ -132,7 +132,7 @@ async function threadFor(sid) {
 /** Send text (HTML) to the main chat or to a chat's topic. Long text is split. Returns the last message. */
 async function say(html, { sid = null, buttons = null, header = true, thread = undefined } = {}) {
   const s = load();
-  if (!s.chatId) return null;
+  if (!s.chatId || !s.token || s.enabled === false) return null; // off: nothing leaves the computer
   const th = thread !== undefined ? thread : await threadFor(sid);
   let head = '';
   if (sid && header && !th) {
@@ -176,19 +176,28 @@ const sessionButtons = (sid) => [
 
 // ───────────── sending prompts ─────────────
 
+/** Permission for background runs, from the current setting. */
+function permissionNow() {
+  const p = load().permission;
+  return p === 'full' ? 'full' : p === 'edit' ? 'edit' : 'ask';
+}
+
 /** Run a turn in the background on a chat (a hub helper agent bound to that session). */
 async function runBackground(sid, info, text, { fork = false, openAfter = false } = {}) {
   if (!hubEnabled()) throw new Error('The Agent Hub is off, so nothing can run in the background. Send /on first.');
   const s = load();
   const r = root(sid);
   let a = s.agents[r] ? getAgent(s.agents[r]) : null;
+  const permission = permissionNow();
   if (!a || a.status === 'removed') {
     const base = `tg-${info.folder.replace(/[^\w.-]/g, '').slice(0, 24) || 'chat'}-${short(r).slice(0, 6)}`;
     let name = base;
     for (let k = 2; listAgents().some((x) => x.status !== 'removed' && x.name.toLowerCase() === name.toLowerCase()); k++) name = `${base}-${k}`;
-    a = createAgent({ name, platform: 'claude', cwd: info.cwd, permission: s.permission === 'full' ? 'full' : s.permission === 'edit' ? 'edit' : 'ask', createdBy: 'telegram' });
+    a = createAgent({ name, platform: 'claude', cwd: info.cwd, permission, createdBy: 'telegram' });
     s.agents[r] = a.id;
     save();
+  } else if (a.permission !== permission) {
+    a = patchAgent(a.id, { permission }); // the current setting always applies, also to an agent made earlier
   }
   // Bind the agent to this chat. "owner:…" ≠ the active account, so the runner continues in a copy.
   const act = activeAccount();
@@ -215,6 +224,12 @@ async function deliver(sid, text, { forceBackground = false } = {}) {
   if (otherAccount) {
     await say(`🔀 This chat started on <b>${esc(acctLabel(ownerName(info.owner)) || 'another account')}</b>; Claude Code is now on <b>${esc(act.email || act.name)}</b>. Continuing it in a copy (full history)${w ? `; the copy opens in a new tab in <b>${esc(windowFolderName(w))}</b> when done` : ''}.`, { sid: r });
     await runBackground(r, info, text, { fork: true, openAfter: !!w });
+    return;
+  }
+  const q = asking.get(r);
+  if (!forceBackground && q) {
+    await say(`✋ This chat is waiting for an answer in its tab ("${esc(q.msg)}"). A typed message could answer that dialog, so it was not sent.
+Look with 📷 Screenshot and answer with ⏎ Enter or ⎋ Esc, then send your message again. /bg sends it in the background instead.`, { sid: r, buttons: sessionButtons(r) });
     return;
   }
   if (!forceBackground && s.mode === 'tab' && w) {
@@ -308,10 +323,23 @@ export async function approve({ agentId, tool_name, input }) {
   if (!s.chatId || s.enabled === false) return { behavior: 'deny', message: 'Telegram remote is not connected, so nobody can approve this.' };
   const sid = Object.entries(s.agents).find(([, id]) => id === agentId)?.[0] || null;
   const id = crypto.randomBytes(4).toString('hex');
-  const detail = input?.command || input?.file_path || input?.url || input?.pattern || JSON.stringify(input || {}).slice(0, 600);
-  const msg = await say(`🔐 Claude wants to use <b>${esc(tool_name)}</b>:\n<pre>${esc(String(detail).slice(0, 1500))}</pre>`, {
-    sid, buttons: [[{ text: '✅ Allow', callback_data: `a:${id}:y` }, { text: '⛔ Deny', callback_data: `a:${id}:n` }]],
-  }).catch(() => null);
+  const buttons = [[{ text: '✅ Allow', callback_data: `a:${id}:y` }, { text: '⛔ Deny', callback_data: `a:${id}:n` }]];
+  // Show exactly what would be allowed: every field of the request, never a shortened version.
+  const full = JSON.stringify(input ?? {}, null, 2);
+  let msg = null;
+  if (full.length <= 3000) {
+    msg = await say(`🔐 Claude wants to use <b>${esc(tool_name)}</b> with:\n<pre>${esc(full)}</pre>`, { sid, buttons }).catch(() => null);
+  } else {
+    // Too long for one message: the complete request goes as a file, the buttons come with it.
+    const file = path.join(DATA, 'telegram', `approval-${id}.json`);
+    try {
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, full);
+      const th = await threadFor(sid);
+      msg = await sendFile(s.token, { chatId: s.chatId, threadId: th, file, asPhoto: false, caption: `🔐 Claude wants to use <b>${esc(tool_name)}</b>. The complete request (${full.length} characters) is in this file; read it before you allow.`, replyMarkup: { inline_keyboard: buttons } });
+    } catch { msg = null; } finally { try { fs.unlinkSync(file); } catch {} }
+  }
+  if (!msg) return { behavior: 'deny', message: 'The request could not be shown in Telegram, so it was denied.' };
   return new Promise((resolve) => {
     const timer = setTimeout(() => { approvals.delete(id); resolve({ behavior: 'deny', message: 'No answer from Telegram within 10 minutes.' }); }, 10 * 60e3);
     approvals.set(id, { resolve: (yes) => resolve(yes ? { behavior: 'allow', updatedInput: input } : { behavior: 'deny', message: 'Denied from Telegram.' }), timer, messageId: msg?.message_id, tool_name });
@@ -320,9 +348,14 @@ export async function approve({ agentId, tool_name, input }) {
 
 // ───────────── hook events (tab chats) → Telegram ─────────────
 const busy = new Map(); // sid → { since, prompt, cwd }
+// Chats showing a permission or question dialog (Notification hook) until their next prompt / reply.
+// Typing a prompt + Enter there could answer the dialog, so prompts are never typed into them.
+const asking = new Map(); // sid → { msg, at }
+const isQuestion = (msg) => !/waiting for your input/i.test(msg || '');
 
 async function onHookEvent(e) {
   const s = load();
+  if (e.ev === 'prompt' || e.ev === 'stop' || e.ev === 'session-start') asking.delete(e.sid);
   if (e.ev === 'prompt') {
     busy.set(e.sid, { since: e.t, prompt: e.prompt || '', cwd: e.cwd });
     // a new tab chat started from Telegram: remember it
@@ -345,6 +378,7 @@ async function onHookEvent(e) {
     return;
   }
   if (e.ev === 'notification' && e.msg) {
+    if (isQuestion(e.msg)) asking.set(e.sid, { msg: e.msg, at: e.t });
     await say(`❓ ${esc(e.msg)}\nAnswer with ⏎ Enter / ⎋ Esc, or look first with 📷 Screenshot.`, { sid: e.sid, buttons: sessionButtons(e.sid) });
   }
 }
@@ -581,7 +615,7 @@ async function onCallback(q) {
   if (kind === 's') { if (!s.forum) set({ current: a }); return sessionCard(cur(a)); }
   if (kind === 'r') return showChat(cur(a));
   if (kind === 'p') { const info = getSession(cur(a)); return sendShot(cur(a), info?.cwd, info ? sessionLabel(info) : ''); }
-  if (kind === 'k') return key(cur(a), b);
+  if (kind === 'k') return key(a, b); // exactly the chat the button belongs to (e.g. the one that asked)
   if (kind === 'c') { const info = getSession(cur(a)); if (!info) return; await say('🔀 Continuing in a copy…', { sid: a }); return runBackground(info.id, info, 'Continue where you stopped.', { fork: true, openAfter: !!windowFor(info.cwd) }); }
   if (kind === 'q') { const t = pendingText.get(b); pendingText.delete(b); if (!t) return; set({ current: a }); return deliver(a, t); }
 }
@@ -632,6 +666,8 @@ async function pollLoop() {
       for (const u of updates) {
         s.offset = u.update_id;
         save();
+        // turned off or disconnected while waiting: drop the rest, run nothing
+        if (stopRequested || load().enabled === false || !load().token) continue;
         try {
           if (u.message) await onMessage(u.message);
           else if (u.callback_query) await onCallback(u.callback_query);
@@ -719,6 +755,10 @@ export function settings(b) {
   if (['tab', 'background'].includes(b.mode)) patch.mode = b.mode;
   if (['ask', 'edit', 'full'].includes(b.permission)) patch.permission = b.permission;
   set(patch);
+  if (patch.permission) {
+    // queued and resumed turns of existing agents use the new value too
+    for (const id of Object.values(load().agents)) { const a = getAgent(id); if (a && a.status !== 'removed' && a.permission !== permissionNow()) patchAgent(id, { permission: permissionNow() }); }
+  }
   if (patch.enabled === true) restartPolling();
   if (patch.enabled === false) stopRequested = true;
   return status();
