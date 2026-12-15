@@ -4,6 +4,10 @@ All notable changes to this project are listed here. The format follows [Keep a 
 
 ## [Unreleased]
 
+### Fixed
+- An account was not switched when a chat reached its limit while Anthropic's usage numbers lagged or the usage check was refused (HTTP 429). When a chat ends with "You've hit your 5-hour / weekly limit", the account is now marked used up at once and Claude Code switches.
+- Chats were not continued after a switch when the old tab was typed into ("continue") or another chat ran in the same folder; only a copy made by hand cancels it now. Chats stopped with "can't continue on your current sign-in" are continued too.
+
 ### Added
 - Switch the Claude account from the IDE window: click the account in the status bar, or the 👤 button on a Claude chat tab. The list shows every account with its 5-hour and weekly usage. "Switch and continue this chat" carries the chat over: it goes on in a copy on the new account with the message you type (default "Continue where you stopped."), and the copy opens in a new tab. "Switch only" changes the account for new chats.
 - Chats continue by themselves after an account switch, also without Telegram: chats that ended with the limit message ("You've hit your limit") on the old account, or were cut off mid-reply, continue in a copy on the new account about 2 minutes after the switch, in a new tab, with a desktop notification. On/off: Home → Automation → Continue chats after a switch. Needs the Agent Hub switched on.

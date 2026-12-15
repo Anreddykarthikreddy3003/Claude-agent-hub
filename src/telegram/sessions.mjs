@@ -274,6 +274,9 @@ export function openDialog(sid) {
 // ── continuing chats after an account switch ──
 
 /** What Claude Code writes into a chat when the account's limit is reached. */
+/** Claude Code refusing to continue a chat of another account. */
+export const SIGNIN_RE = /can.?t continue on your current sign-?in|another account'?s? session/i;
+
 export const LIMIT_RE = /hit your (5-hour |weekly |session |usage )?limit|usage limit|limit (reached|resets)|out of (usage )?credits|rate.?limit|\b429\b/i;
 
 /**
@@ -282,22 +285,23 @@ export const LIMIT_RE = /hit your (5-hour |weekly |session |usage )?limit|usage 
  *  • chats that were replying at the switch and have not moved since (cut off).
  * Left out: chats of the account now in use, chats that went on after the switch (a reply, a new prompt),
  * chats whose folder saw new activity after the switch (continued by hand), and chats that already have a
- * newer copy.
+ * newer copy. (Typing into the blocked old tab, or other chats in that folder, do not count as going on.)
  */
 export function chatsToContinue({ sessions, events, busyIds = new Set(), switchAt, fromUuid = null, activeUuid = null, now = Date.now(), copiesOf = () => [] }) {
-  const after = events.filter((e) => e.t > switchAt);
-  const folder = (p) => String(p || '').replace(/[\/]+$/, '').toLowerCase();
   const out = [];
   for (const s of sessions) {
     if (activeUuid && s.owner === activeUuid) continue;
     if (fromUuid && s.owner && s.owner !== fromUuid) continue;
-    const limited = !!s.apiError && LIMIT_RE.test(s.apiError) && s.lastAt >= switchAt - 30 * 60e3;
-    const cut = busyIds.has(s.id) && now - s.updatedAt > 90e3;
-    if (!limited && !cut) continue;
-    if (after.some((e) => e.sid === s.id)) continue;
-    if (after.some((e) => (e.ev === 'prompt' || e.ev === 'session-start') && e.cwd && folder(e.cwd) === folder(s.cwd))) continue;
+    const recent = s.lastAt >= switchAt - 30 * 60e3;
+    const limited = !!s.apiError && LIMIT_RE.test(s.apiError) && recent;
+    // stopped because it belongs to the old account ("can't continue on your current sign-in")
+    const locked = !!s.apiError && SIGNIN_RE.test(s.apiError) && recent;
+    const cut = busyIds.has(s.id) && now - s.updatedAt > 60e3;
+    if (!limited && !locked && !cut) continue;
+    // it went on by itself after the switch (a normal reply, not an error)
+    if (s.lastAt > switchAt + 5e3 && !s.apiError) continue;
     if (copiesOf(s.id).some((c) => c.updatedAt > switchAt)) continue;
-    out.push({ id: s.id, reason: limited ? 'limit' : 'cut-off' });
+    out.push({ id: s.id, reason: limited ? 'limit' : locked ? 'locked' : 'cut-off' });
   }
   return out;
 }

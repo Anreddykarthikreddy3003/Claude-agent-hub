@@ -162,12 +162,27 @@ test('after a switch: chats that hit the limit or were cut off are continued, ot
     mk('other-account', { owner: 'new', apiError: "You've hit your 5-hour limit" }),
     mk('old-limit', { apiError: 'usage limit reached', lastAt: T - 3 * 3600e3 }),
     mk('fine'),
-    mk('went-on', { apiError: 'usage limit reached' }),
+    mk('went-on', { lastAt: T + 60e3, updatedAt: T + 60e3 }), // a normal reply after the switch
+    mk('locked', { apiError: "This session can't continue on your current sign-in" }),
   ];
-  const events = [{ t: T + 10e3, ev: 'stop', sid: 'went-on', cwd: 'd:\w\CRM' }];
+  // typing into the blocked old tab, or another chat in that folder, does not cancel it
+  const events = [{ t: T + 10e3, ev: 'prompt', sid: 'limit', cwd: 'd:\\w\\CRM' }, { t: T + 12e3, ev: 'prompt', sid: 'x', cwd: 'd:\\w\\CRM' }];
   const pick = S.chatsToContinue({ sessions, events, busyIds: new Set(['cut']), switchAt: T, fromUuid: 'old', activeUuid: 'new', now: T + 120e3 });
-  assert.deepEqual(pick, [{ id: 'limit', reason: 'limit' }, { id: 'cut', reason: 'cut-off' }]);
-  // continued by hand in that folder after the switch: leave it alone
-  const byHand = S.chatsToContinue({ sessions, events: [{ t: T + 5e3, ev: 'prompt', sid: 'x', cwd: 'd:\w\CRM' }], busyIds: new Set(), switchAt: T, fromUuid: 'old', activeUuid: 'new', now: T + 120e3 });
-  assert.deepEqual(byHand, []);
+  assert.deepEqual(pick, [{ id: 'limit', reason: 'limit' }, { id: 'cut', reason: 'cut-off' }, { id: 'locked', reason: 'locked' }]);
+  // a copy made after the switch (Continue in a copy by hand): leave it alone
+  const copied = S.chatsToContinue({ sessions, events: [], busyIds: new Set(), switchAt: T, fromUuid: 'old', activeUuid: 'new', now: T + 120e3, copiesOf: (id) => (id === 'limit' ? [{ id: 'c', updatedAt: T + 30e3 }] : []) });
+  assert.ok(!copied.some((p) => p.id === 'limit'));
+});
+
+test('the limit message in a chat marks the account as used up at once', async () => {
+  const { markLimitFromChat } = await import('../src/hooks.mjs');
+  const { loadState } = await import('../src/store.mjs');
+  const tp = path.join(sb, 'limit-chat.jsonl');
+  const line = (o) => JSON.stringify(o) + '\n';
+  fs.writeFileSync(tp, line({ type: 'user', timestamp: new Date().toISOString(), message: { content: 'go' } })
+    + line({ type: 'assistant', isApiErrorMessage: true, timestamp: new Date().toISOString(), message: { content: [{ type: 'text', text: "You've hit your 5-hour limit · resets 4:20am (Asia/Kolkata)" }] } }));
+  assert.equal(await markLimitFromChat('A', tp), true);
+  assert.equal(loadState().usage.A.five.util, 100);
+  fs.appendFileSync(tp, line({ type: 'assistant', timestamp: new Date().toISOString(), message: { content: [{ type: 'text', text: 'All done.' }] } }));
+  assert.equal(await markLimitFromChat('B', tp), false, 'last reply is a normal one');
 });
