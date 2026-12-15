@@ -20,6 +20,8 @@ import { fileURLToPath } from 'node:url';
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const DATA = path.join(os.homedir(), '.claude-accounts');
 const TG_FILE = path.join(DATA, 'telegram.json');
+// One fixed folder: Claude Code asks once whether to trust a new folder, and a prompt typed into that screen
+// goes nowhere. (Its window restores old tabs; the bot knows which chat each tab shows, so that is fine.)
 const FOLDER = path.resolve(ROOT, '..', 'agent-hub-e2e');
 const FOLDER_NAME = path.basename(FOLDER);
 const OUT = process.env.E2E_OUT || path.join(os.tmpdir(), 'agent-hub-e2e');
@@ -134,6 +136,10 @@ async function step(name, fn) {
     return true;
   } catch (e) {
     results.push({ name, ok: false, detail: e.message });
+    // what the test window showed when the step failed
+    const shot = path.join(OUT, `failed-${results.length}.png`);
+    spawnSync('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', path.join(ROOT, 'src', 'telegram', 'win.ps1'), '-Action', 'shot', '-Folder', FOLDER_NAME, '-Out', shot], { stdio: 'ignore' });
+    if (fs.existsSync(shot)) log(`  screenshot: ${shot}`);
     log(`✖ ${name}: ${e.message}`);
     return false;
   }

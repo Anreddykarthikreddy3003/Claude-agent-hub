@@ -89,13 +89,27 @@ export function win(action, { folder = '', keys = '', out = '' } = {}) {
 let keyChain = Promise.resolve();
 const serial = (fn) => { const run = keyChain.then(fn, fn); keyChain = run.catch(() => {}); return run; };
 
+const flatTitle = (t) => String(t || '').replace(/s+/g, ' ').replace(/[.…]+$/, '').trim().toLowerCase();
+/**
+ * Is the tab in front exactly this chat? Checked by title; when several open Claude tabs share the title the
+ * right one cannot be told apart, so the answer is no (nothing is typed). A new chat's tab is "Claude Code".
+ */
+export function rightTab(state, title) {
+  const want = flatTitle(title);
+  if (!want) return { ok: false, error: 'The chat has no title yet, so its tab cannot be told apart from others.' };
+  const same = (l) => { const x = flatTitle(l); return !!x && (x === want || (x.length >= 16 && (want.startsWith(x) || x.startsWith(want)))); };
+  if (!same(state?.activeLabel)) return { ok: false, wrongTab: true, error: `The tab in front is "${state?.activeLabel || 'not a Claude chat'}", not this chat.` };
+  if ((state.claudeLabels || []).filter(same).length > 1) return { ok: false, ambiguous: true, error: 'Several open tabs have the title of this chat, so the right one cannot be told apart.' };
+  return { ok: true };
+}
+
 /**
  * Type a prompt into a chat's tab and send it:
  * the extension opens the chat (or a new one) with the prompt in the input box, the helper brings that window
  * to the front, the extension confirms its Claude input has the focus, then Enter. Delivery is confirmed from
  * the chat file. Anything unclear → { ok: false } and the caller runs the turn in the background instead.
  */
-export function typeIntoTab({ sessionId = null, cwd, prompt, guard = null }) {
+export function typeIntoTab({ sessionId = null, title = null, cwd, prompt, guard = null }) {
   return serial(async () => {
     const w = windowFor(cwd);
     if (!w) return { ok: false, error: 'no-window' };
@@ -104,6 +118,16 @@ export function typeIntoTab({ sessionId = null, cwd, prompt, guard = null }) {
     // stays empty), so for it the prompt is pasted from the clipboard, which is restored afterwards.
     const opened = await ideCommand(w.windowId, sessionId ? 'reveal' : 'open', { sessionId, prompt });
     if (!opened.ok) return { ok: false, error: opened.error || 'The chat could not be opened.' };
+    // The right chat must be in front before anything is typed (a just-started window may not show it yet).
+    // Known tab: compare the chat id exactly. Unknown tab: only a unique, matching title will do.
+    const isRight = (st) => {
+      if (!sessionId) return st?.activeSid ? { ok: false, wrongTab: true, error: 'Another chat is in front.' } : flatTitle(st?.activeLabel) === 'claude code' ? { ok: true } : { ok: false, wrongTab: true, error: 'The new chat tab is not in front.' };
+      if (st?.activeSid) return st.activeSid === sessionId ? { ok: true } : { ok: false, wrongTab: true, error: 'Another chat is in front.' };
+      return rightTab(st, title);
+    };
+    let rt = isRight(opened);
+    if (!rt.ok && !rt.ambiguous && sessionId) { await sleep(1500); rt = isRight(await ideCommand(w.windowId, 'reveal', { sessionId })); }
+    if (!rt.ok) return { ok: false, error: rt.error, wrongTab: true };
     const since = Date.now();
     const mark = hookEventsEnd();
     // Someone working on the computer can take the focus at any moment: try up to 3 times. Every key press is
@@ -115,6 +139,8 @@ export function typeIntoTab({ sessionId = null, cwd, prompt, guard = null }) {
       if (!front.ok) { lastErr = front.error; continue; }
       const ready = await ideCommand(w.windowId, 'focus-input', {});
       if (!ready.ok || !ready.focused || !ready.claudeActive) { lastErr = ready.error || 'The Claude input did not get the focus.'; continue; }
+      const r1 = isRight(ready);
+      if (!r1.ok) { lastErr = r1.error; continue; }
       const dialog = guard?.(); // a permission / question dialog appeared meanwhile: type nothing
       if (dialog) { if (sessionId) ideCommand(w.windowId, 'clipboard-restore', {}); return { ok: false, dialog }; }
       if (sessionId) {
@@ -124,6 +150,8 @@ export function typeIntoTab({ sessionId = null, cwd, prompt, guard = null }) {
         if (!pasted.ok) { lastErr = pasted.error; continue; }
         await sleep(1000); // let the pasted text land fully in the input box (Enter too early sends it cut short)
       }
+      const chk = isRight(await ideCommand(w.windowId, 'check', {})); // still the right chat, right before Enter
+      if (!chk.ok) { lastErr = chk.error; continue; }
       const late = guard?.();
       if (late) { if (sessionId) ideCommand(w.windowId, 'clipboard-restore', {}); return { ok: false, dialog: late }; }
       const sent = await win('key', { folder, keys: '{ENTER}' });
@@ -145,6 +173,7 @@ export function typeIntoTab({ sessionId = null, cwd, prompt, guard = null }) {
         // the hook keeps the first 300 characters: compare what both sides have
         const got = flat(hit.prompt);
         const shortened = got.length < Math.min(sentText.length, 300);
+        ideCommand(w.windowId, 'learn', { sessionId: hit.sid }); // that tab shows this chat
         return { ok: true, window: folder, sessionId: hit.sid, ...(shortened ? { shortened: got } : {}) };
       }
       if (sessionId && promptArrived(sessionId, prompt, since)) return { ok: true, window: folder, sessionId };
@@ -154,7 +183,7 @@ export function typeIntoTab({ sessionId = null, cwd, prompt, guard = null }) {
 }
 
 /** Press keys in a chat's tab (Enter / Esc / arrows / digits), e.g. to answer a question on screen. */
-export function pressKeys({ sessionId, cwd, keys }) {
+export function pressKeys({ sessionId, title = null, cwd, keys }) {
   return serial(async () => {
     const w = windowFor(cwd);
     if (!w) return { ok: false, error: 'No IDE window is open for this folder.' };
@@ -164,6 +193,7 @@ export function pressKeys({ sessionId, cwd, keys }) {
     if (!front.ok) return front;
     const ready = await ideCommand(w.windowId, 'check', {});
     if (!ready.focused || !ready.claudeActive) return { ok: false, error: 'The Claude tab is not in front.' };
+    if (sessionId) { const r = ready.activeSid ? (ready.activeSid === sessionId ? { ok: true } : { ok: false, error: 'Another chat is in front.' }) : rightTab(ready, title); if (!r.ok) return { ok: false, error: r.error }; } // keys only into exactly this chat
     return win('key', { folder, keys });
   });
 }

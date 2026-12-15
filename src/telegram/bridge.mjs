@@ -18,11 +18,13 @@ import { readJson, writeJsonAtomic, sleep, fmtTime, fmtDur } from '../util.mjs';
 import { loadConfig, loadState, loadAccounts, saveConfig, appendLog, hubEnabled } from '../store.mjs';
 import { bus, getAgent, createAgent, patchAgent, listAgents } from '../hub/store.mjs';
 import { call, sendFile, esc, chunks } from './tg.mjs';
-import { listSessions, getSession, readChat, readHookEvents, hookEventsEnd, forkOrigin, forksOf, openDialog } from './sessions.mjs';
+import { listSessions, getSession, readChat, readHookEvents, hookEventsEnd, forkOrigin, forksOf, openDialog, chatsToContinue } from './sessions.mjs';
+import { notify } from '../notify.mjs';
 import { listWindows, windowFor, windowFolderName, typeIntoTab, pressKeys, screenshot, ideCommand } from './ide.mjs';
 
 export const TG_FILE = path.join(DATA, 'telegram.json');
 const CONTINUE_PROMPT = 'Your previous turn was cut off because the Claude account switched. Continue exactly where you stopped.';
+const LIMIT_CONTINUE_PROMPT = 'Your previous turn stopped because the Claude account reached its usage limit; Claude Code is now on another account. Continue exactly where you stopped.';
 
 const DEFAULTS = {
   enabled: true,
@@ -235,7 +237,7 @@ Look with 📷 Screenshot and answer with ⏎ Enter or ⎋ Esc, then send your m
     return;
   }
   if (!forceBackground && s.mode === 'tab' && w) {
-    const res = await typeIntoTab({ sessionId: r, cwd: info.cwd, prompt: text, guard: () => dialogIn(r) });
+    const res = await typeIntoTab({ sessionId: r, title: info.title, cwd: info.cwd, prompt: text, guard: () => dialogIn(r) });
     if (res.ok && res.shortened) { await say(`⚠️ Sent to the tab in <b>${esc(res.window)}</b>, but it arrived shortened:\n<i>${esc(res.shortened)}</i>\nSend the rest as a new message if needed.`, { sid: r, buttons: sessionButtons(r) }); return; }
     if (res.ok) { await say(`✅ Sent to the tab in <b>${esc(res.window)}</b>. The reply follows when it is done.`, { sid: r }); return; }
     if (res.dialog) { await say(`✋ A dialog appeared in the tab ("${esc(res.dialog)}") just before sending, so nothing was typed. Look with 📷 Screenshot and answer with ⏎ Enter or ⎋ Esc first.`, { sid: r, buttons: sessionButtons(r) }); return; }
@@ -402,30 +404,34 @@ async function watchSwitch() {
   lastSwitchSeen = sw.at;
   if (first) return; // service just started: don't replay an old switch
   const s = load();
-  const cut = [...busy.entries()].filter(([, b]) => Date.now() - b.since < 2 * 3600e3);
-  let text = `🔄 Claude account switched: <b>${esc(acctLabel(sw.from))}</b> → <b>${esc(acctLabel(sw.to))}</b>\n${esc(sw.reason || '')}`;
-  if (cut.length) text += `\n\n${cut.length} chat(s) were replying. ${s.autoContinue ? 'If they were cut off, they continue in a copy in about 2 minutes.' : 'Use 🔀 Continue in a copy in their topic.'}`;
-  text += '\nChats that are open on the old account continue in a copy automatically when you send them a message from here.';
+  const busyIds = new Set([...busy.entries()].filter(([, b]) => Date.now() - b.since < 2 * 3600e3).map(([id]) => id));
+  let text = `🔄 Claude account switched: <b>${esc(acctLabel(sw.from))}</b> → <b>${esc(acctLabel(sw.to))}</b>
+${esc(sw.reason || '')}`;
+  text += s.autoContinue !== false
+    ? '\n\nChats that hit the limit or were cut off continue in a copy on the new account in about 2 minutes (a new tab opens).'
+    : '\n\nContinuing cut-off chats is off: use 🔀 Continue in a copy on a chat.';
   await say(text);
-  if (!s.autoContinue) return;
+  if (s.autoContinue === false) return;
   const at = sw.at;
-  setTimeout(() => autoContinue(cut.map(([sid, b]) => ({ sid, ...b })), at).catch((e) => appendLog('telegram-error', { error: e.message })), 120e3).unref?.();
+  const fromUuid = loadAccounts().find((x) => x.name === sw.from)?.uuid || null;
+  setTimeout(() => autoContinue({ switchAt: at, fromUuid, busyIds }).catch((e) => appendLog('auto-continue-error', { error: e.message })), 90e3).unref?.();
 }
 
-async function autoContinue(list, switchAt) {
+/** After a switch: continue chats that hit the limit or were cut off, in a copy on the new account. */
+async function autoContinue({ switchAt, fromUuid, busyIds }) {
   const act = activeAccount();
-  const recent = readHookEvents(0).events.filter((e) => e.t > switchAt);
-  for (const b of list) {
-    if (recent.some((e) => e.sid === b.sid)) continue; // the chat went on (finished or got a new prompt)
-    const info = getSession(b.sid);
-    if (!info || (act.uuid && info.owner === act.uuid)) continue;
-    // someone already continued it by hand in this folder (a new chat or a copy after the switch)
-    if (recent.some((e) => e.cwd && path.resolve(e.cwd).toLowerCase() === path.resolve(info.cwd).toLowerCase())) continue;
-    const cutOff = (info.apiError && info.lastAt > switchAt) || Date.now() - info.updatedAt > 90e3;
-    if (!cutOff) continue;
-    await say(`▶️ <b>${esc(sessionLabel(info))}</b> was cut off by the account switch. Continuing it in a copy on <b>${esc(act.email || act.name)}</b>…`, { sid: b.sid });
-    try { await runBackground(b.sid, info, CONTINUE_PROMPT, { fork: true, openAfter: true }); }
-    catch (e) { await say(`⚠️ ${esc(e.message)}`, { sid: b.sid }); }
+  const sessions = listSessions({ hours: 4, max: 60 });
+  const pick = chatsToContinue({ sessions, events: readHookEvents(0).events, busyIds, switchAt, fromUuid, activeUuid: act.uuid, copiesOf: (id) => forksOf(new Set([id])) });
+  for (const p of pick) {
+    const info = getSession(p.id);
+    if (!info) continue;
+    const why = p.reason === 'limit' ? 'stopped at the usage limit' : 'was cut off by the account switch';
+    appendLog('auto-continue', { chat: p.id.slice(0, 8), folder: info.folder, reason: p.reason });
+    if (!hubEnabled()) { await say(`ℹ️ <b>${esc(sessionLabel(info))}</b> ${why}, but the Agent Hub is off, so it was not continued.`, { sid: p.id }); continue; }
+    notify(`Continuing "${info.title}"`, `It ${why}. It continues in a copy on ${act.email || act.name}; the copy opens in a new tab.`);
+    await say(`▶️ <b>${esc(sessionLabel(info))}</b> ${why}. Continuing it in a copy on <b>${esc(act.email || act.name)}</b>…`, { sid: p.id });
+    try { await runBackground(p.id, info, p.reason === 'limit' ? LIMIT_CONTINUE_PROMPT : CONTINUE_PROMPT, { fork: true, openAfter: true }); }
+    catch (e) { appendLog('auto-continue-error', { chat: p.id.slice(0, 8), error: e.message }); await say(`⚠️ ${esc(e.message)}`, { sid: p.id }); }
   }
 }
 
@@ -682,7 +688,7 @@ async function key(sid, k) {
   if (!info) return say('⚠️ Chat not found.');
   const keys = KEYS[String(k).toLowerCase()] || (/^[1-9]$/.test(k) ? k : null);
   if (!keys) return say('Keys: enter, esc, up, down, left, right, tab, 1-9.');
-  const r = await pressKeys({ sessionId: sid, cwd: info.cwd, keys });
+  const r = await pressKeys({ sessionId: sid, title: info.title, cwd: info.cwd, keys });
   const name = { e: 'Enter', enter: 'Enter', x: 'Esc', esc: 'Esc' }[String(k).toLowerCase()] || k;
   return say(r.ok ? `⌨️ Pressed ${esc(name)} in the tab.` : `⚠️ ${esc(r.error)}`, { sid, buttons: sessionButtons(sid) });
 }
@@ -931,8 +937,6 @@ async function watchLoop() {
   eventsOffset = hookEventsEnd();
   for (;;) {
     await sleep(3000);
-    const s = load();
-    if (!s.token || !s.chatId || s.enabled === false) continue;
     try {
       const { events, offset } = readHookEvents(eventsOffset);
       eventsOffset = offset;
@@ -1022,4 +1026,26 @@ export async function test() {
   await say(`👋 Agent Hub is connected. ${listWindows().length} IDE window(s) report in.`, { thread: null });
   await home();
   return { ok: true };
+}
+
+/**
+ * "Switch and continue this chat" from the IDE: the chat goes on in a copy on the account now in use (Claude
+ * Code keeps the old tab on the old account) with the user's next message; the copy opens in a new tab.
+ */
+export async function continueChat(sessionId, prompt) {
+  const info = getSession(cur(sessionId));
+  if (!info) throw new Error('That chat was not found on this computer.');
+  const text = String(prompt || '').trim() || 'Continue where you stopped.';
+  await say(`🔀 Continuing <b>${esc(sessionLabel(info))}</b> in a copy on the account now in use (asked from the IDE)…`, { sid: info.id });
+  const r = await runBackground(info.id, info, text, { fork: true, openAfter: true });
+  return { ok: true, chat: info.id, title: info.title, ...r };
+}
+
+/** Recent chats in a folder (for the IDE's account switcher). */
+export function chatsIn(cwd) {
+  const norm = (p) => String(p || '').replace(/[\\/]+$/, '').replace(/\//g, '\\').toLowerCase();
+  const want = norm(cwd);
+  return listSessions({ hours: 24 * 7, max: 60, keep: new Set([...Object.keys(load().alias), ...Object.keys(load().agents)]) })
+    .filter((x) => { const c = norm(x.cwd); return want && (c === want || c.startsWith(want + '\\')); })
+    .map((x) => ({ id: x.id, title: x.title, updatedAt: x.updatedAt, busy: busy.has(x.id) }));
 }

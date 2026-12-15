@@ -5,6 +5,13 @@ All notable changes to this project are listed here. The format follows [Keep a 
 ## [Unreleased]
 
 ### Added
+- Switch the Claude account from the IDE window: click the account in the status bar, or the 👤 button on a Claude chat tab. The list shows every account with its 5-hour and weekly usage. "Switch and continue this chat" carries the chat over: it goes on in a copy on the new account with the message you type (default "Continue where you stopped."), and the copy opens in a new tab. "Switch only" changes the account for new chats.
+- Chats continue by themselves after an account switch, also without Telegram: chats that ended with the limit message ("You've hit your limit") on the old account, or were cut off mid-reply, continue in a copy on the new account about 2 minutes after the switch, in a new tab, with a desktop notification. On/off: Home → Automation → Continue chats after a switch. Needs the Agent Hub switched on.
+
+### Fixed
+- Telegram remote could type a prompt into the wrong chat when a window had several tabs with the same title (a copy has its original's title) or had just opened. The extension now knows which chat each tab shows (learned when it opens a chat and when a typed prompt arrives); keys are pressed only when the tab in front is exactly that chat, otherwise the prompt runs as a background copy.
+
+### Added
 - Telegram remote: a menu. A keyboard at the bottom of the chat (💬 Chats, ➕ New chat, 🪟 Windows, 📷 Screen, 👤 Accounts, ⚙️ Settings) and Telegram's "/" command list; screens that update in place instead of piling up messages.
   - 💬 Chats: recent chats with their state, page by page; tap one for its card (folder, window, last reply, a waiting question) with ✍️ Send a message, 📖 Read, 📷 Screenshot, ⏎ Enter, ⎋ Esc, ⏹ Stop, 🔀 Continue in a copy and ⬅️ All chats.
   - ✍️ Send a message opens the reply box for that chat; later messages keep going to it until another chat is picked.

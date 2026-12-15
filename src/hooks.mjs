@@ -27,7 +27,7 @@ const label = (n) => (n ? loadAccounts().find((a) => a.name === n)?.email || n :
 function switchedMsg(r, event) {
   const head = `🔄 Claude account switched ${label(r.from)} → ${label(r.to)} (${r.reason}).`;
   if (event === 'session-start') return `${head} This new chat starts on ${label(r.to)}, so nothing is lost.`;
-  return `${head} Claude Code keeps each chat on the account it started on, so chats that are still open (and their sub-agents) stop with "this session can't continue on your current sign-in". To keep going in one, choose Continue in a copy (or type /fork): the copy has the full history and runs on ${label(r.to)}. New chats use ${label(r.to)} automatically.`;
+  return `${head} Claude Code keeps each chat on the account it started on, so chats that are still open (and their sub-agents) stop with "this session can't continue on your current sign-in". Chats that hit the limit or were cut off continue by themselves in a copy (a new tab, in about 2 minutes); for any other open chat choose Continue in a copy (or type /fork). New chats use ${label(r.to)} automatically.`;
 }
 
 export async function runHook(event) {

@@ -55,6 +55,8 @@ Claude Agent Hub makes **your Claude Code chat the master**. You describe the se
 **Usage limits and accounts**
 - Tracks the **5-hour session and weekly limit** of every Claude account, with exact reset times (the same numbers `/usage` shows), plus Codex and Antigravity quotas.
 - If you have more than one Claude account (for example personal and work), Claude Code can move to the best one automatically when the active one runs out, or you can switch, hold or pause an account by hand.
+- Switch the account from the IDE window: click the account in the status bar or the 👤 button on a Claude chat tab, and choose "Switch and continue this chat" to carry the chat over to the new account in a new tab.
+- Chats that hit the limit (or were cut off) when the account switched continue by themselves in a copy on the new account, in a new tab.
 - **Freeze** the active account to stay on it, even past its limits, until you unfreeze it; nothing switches in between.
 - A weekly plan shows how much of each account is left before it resets.
 

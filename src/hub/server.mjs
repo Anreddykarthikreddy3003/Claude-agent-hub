@@ -140,6 +140,9 @@ const routes = [
   // Diagnostics and tests: one command to one window, or the whole "type into a tab" sequence.
   ['POST', /^\/api\/ide\/command$/, async (_m, _q, b) => (await import('../telegram/ide.mjs')).ideCommand(b.windowId, b.type, b.args || {})],
   ['POST', /^\/api\/ide\/type$/, async (_m, _q, b) => (await import('../telegram/ide.mjs')).typeIntoTab({ sessionId: b.sessionId || null, cwd: b.cwd, prompt: b.prompt })],
+  // ── chats (the IDE's "Switch Claude account" → continue this chat on the new account) ──
+  ['GET', /^\/api\/chats$/, (_m, q) => telegram.chatsIn(q.get('cwd'))],
+  ['POST', /^\/api\/chats\/continue$/, (_m, _q, b) => telegram.continueChat(b.sessionId, b.prompt)],
   // ── Telegram remote ──
   ['GET', /^\/api\/telegram$/, () => telegram.status()],
   ['POST', /^\/api\/telegram\/setup$/, (_m, _q, b) => telegram.setup(b.token)],

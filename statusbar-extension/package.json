@@ -5,30 +5,78 @@
   "publisher": "claude-agent-hub",
   "version": "1.1.0",
   "license": "MIT",
-  "repository": { "type": "git", "url": "https://github.com/Anreddykarthikreddy3003/Claude-agent-hub" },
-  "keywords": ["claude", "claude code", "codex", "multi-agent", "ai agents", "usage limits"],
-  "engines": { "vscode": "^1.80.0" },
-  "categories": ["Other", "Machine Learning"],
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Anreddykarthikreddy3003/Claude-agent-hub"
+  },
+  "keywords": [
+    "claude",
+    "claude code",
+    "codex",
+    "multi-agent",
+    "ai agents",
+    "usage limits"
+  ],
+  "engines": {
+    "vscode": "^1.80.0"
+  },
+  "categories": [
+    "Other",
+    "Machine Learning"
+  ],
   "main": "./extension.js",
-  "activationEvents": ["onStartupFinished"],
+  "activationEvents": [
+    "onStartupFinished"
+  ],
   "contributes": {
     "viewsContainers": {
-      "activitybar": [{ "id": "camSidebar", "title": "Agent Hub", "icon": "media/icon.svg" }]
+      "activitybar": [
+        {
+          "id": "camSidebar",
+          "title": "Agent Hub",
+          "icon": "media/icon.svg"
+        }
+      ]
     },
     "views": {
-      "camSidebar": [{ "type": "webview", "id": "camDashboardView", "name": "Agents" }]
+      "camSidebar": [
+        {
+          "type": "webview",
+          "id": "camDashboardView",
+          "name": "Agents"
+        }
+      ]
     },
     "commands": [
       {
         "command": "cam.dashboard",
         "title": "Agent Hub: Open dashboard",
-        "icon": { "light": "media/icon-light.svg", "dark": "media/icon-dark.svg" }
+        "icon": {
+          "light": "media/icon-light.svg",
+          "dark": "media/icon-dark.svg"
+        }
       },
-      { "command": "cam.refresh", "title": "Agent Hub: Refresh" }
+      {
+        "command": "cam.refresh",
+        "title": "Agent Hub: Refresh"
+      },
+      {
+        "command": "cam.switchAccount",
+        "title": "Agent Hub: Switch Claude account",
+        "icon": "$(account)"
+      }
     ],
     "menus": {
       "editor/title": [
-        { "command": "cam.dashboard", "group": "navigation@100" }
+        {
+          "command": "cam.dashboard",
+          "group": "navigation@100"
+        },
+        {
+          "command": "cam.switchAccount",
+          "when": "activeWebviewPanelId == 'claudeVSCodePanel'",
+          "group": "navigation@101"
+        }
       ]
     },
     "configuration": {

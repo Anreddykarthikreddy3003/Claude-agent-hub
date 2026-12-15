@@ -142,3 +142,32 @@ test('event file compaction keeps an open dialog known', () => {
   assert.equal(r.offset, S.hookEventsEnd());
   assert.equal(S.openDialog(D), 'Claude needs your permission to use Bash', 'the open dialog survived');
 });
+
+test('typing goes only into exactly the right chat tab', async () => {
+  const { rightTab } = await import('../src/telegram/ide.mjs');
+  assert.equal(rightTab({ activeLabel: 'Login page fix', claudeLabels: ['Login page fix', 'Other'] }, 'Login page fix').ok, true);
+  assert.equal(rightTab({ activeLabel: 'Other', claudeLabels: ['Login page fix', 'Other'] }, 'Login page fix').ok, false, 'another chat in front');
+  assert.equal(rightTab({ activeLabel: 'PONG reply test', claudeLabels: ['PONG reply test', 'PONG reply test'] }, 'PONG reply test').ambiguous, true, 'same title twice: no typing');
+  assert.equal(rightTab({ activeLabel: 'Claude multi-account MCP…', claudeLabels: ['Claude multi-account MCP…'] }, 'Claude multi-account MCP manager').ok, true, 'shortened tab title');
+  assert.equal(rightTab({ activeLabel: null, claudeLabels: [] }, 'x').ok, false, 'no Claude tab in front');
+  assert.equal(rightTab({ activeLabel: 'Claude Code', claudeLabels: ['Claude Code'] }, '').ok, false, 'no title to compare');
+});
+
+test('after a switch: chats that hit the limit or were cut off are continued, others are not', () => {
+  const T = Date.parse('2026-12-15T07:15:00Z');
+  const mk = (id, extra) => ({ id, cwd: 'd:\w\CRM', owner: 'old', updatedAt: T - 60e3, lastAt: T - 60e3, apiError: null, ...extra });
+  const sessions = [
+    mk('limit', { apiError: "You've hit your weekly limit · resets Dec 18" }),
+    mk('cut'),
+    mk('other-account', { owner: 'new', apiError: "You've hit your 5-hour limit" }),
+    mk('old-limit', { apiError: 'usage limit reached', lastAt: T - 3 * 3600e3 }),
+    mk('fine'),
+    mk('went-on', { apiError: 'usage limit reached' }),
+  ];
+  const events = [{ t: T + 10e3, ev: 'stop', sid: 'went-on', cwd: 'd:\w\CRM' }];
+  const pick = S.chatsToContinue({ sessions, events, busyIds: new Set(['cut']), switchAt: T, fromUuid: 'old', activeUuid: 'new', now: T + 120e3 });
+  assert.deepEqual(pick, [{ id: 'limit', reason: 'limit' }, { id: 'cut', reason: 'cut-off' }]);
+  // continued by hand in that folder after the switch: leave it alone
+  const byHand = S.chatsToContinue({ sessions, events: [{ t: T + 5e3, ev: 'prompt', sid: 'x', cwd: 'd:\w\CRM' }], busyIds: new Set(), switchAt: T, fromUuid: 'old', activeUuid: 'new', now: T + 120e3 });
+  assert.deepEqual(byHand, []);
+});

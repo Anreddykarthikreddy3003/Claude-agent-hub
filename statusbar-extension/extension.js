@@ -350,6 +350,7 @@ function automationBox(acc) {
   return '<div class="box checklist">' +
     sw('monitoring', acc?.monitoring !== false, 'Background monitoring', 'Keeps usage and sign-in status of every account current, every few minutes. When off, only the active Claude account is checked; use Refresh for the rest.') +
     sw('autoSwitch', acc?.autoSwitch !== false, 'Automatic account switching' + (acc?.frozen ? ' <span class="badge b-info">Frozen on ' + esc(claudeLabel(acc.frozen)) + '</span>' : ''), acc?.frozen ? 'An account is frozen, so nothing switches until you unfreeze it. This setting applies again after that.' : 'When the active Claude account runs out, Claude Code moves to the best other account. When off, you switch by hand.') +
+    (function () { const on = S.state?.telegram?.autoContinue !== false; return '<div class="ci"><div class="grow"><div class="t">Continue chats after a switch</div><div class="d">When the account switches, chats that hit the limit or were cut off continue in a copy on the new account, in a new tab. Claude Code keeps the old tab on the old account.</div></div><label class="switch" title="Turn ' + (on ? 'off' : 'on') + '"><input type="checkbox" data-tg="autoContinue"' + (on ? ' checked' : '') + '><span></span></label></div>'; })() +
     '<div class="ci disclose' + (S.primingOpen ? ' open' : '') + '" data-act="toggle-priming" role="button" tabindex="0" aria-expanded="' + (S.primingOpen ? 'true' : 'false') + '"><div class="grow"><div class="t">Session priming <span class="chev" aria-hidden="true">›</span></div><div class="d">' + summary + ' ' + (S.primingOpen ? 'Click to hide the platforms.' : 'Click to show each platform.') + '</div></div>' +
     '<label class="switch" title="Main switch for every platform"><input type="checkbox" data-setting="primeAll"' + (pAll ? ' checked' : '') + '><span></span></label></div>' +
     (S.primingOpen ? '<div class="nested">' +
@@ -934,7 +935,7 @@ function richTooltip(state, live) {
     }
     md.appendMarkdown('\n---\n\n');
   }
-  md.appendMarkdown(muted('Click to open the Agent Hub'));
+  md.appendMarkdown(muted('Click to switch the Claude account (or open the Agent Hub)'));
   return md;
 }
 
@@ -948,7 +949,7 @@ function activate(ctx) {
   const hostLabel = (nm) => ((state?.accounts?.accounts || []).find((x) => x.name === nm) || {}).email || nm;
   // status bar
   const item = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 1000);
-  item.command = 'cam.dashboard';
+  item.command = 'cam.switchAccount'; // account list (switch, or switch and continue this chat); also opens the dashboard
   item.text = '$(account) Agent Hub';
   item.show();
   function paintStatus() {
@@ -1011,19 +1012,35 @@ function activate(ctx) {
   let beatTimer = null;
   const beat = () => { clearTimeout(beatTimer); beatTimer = setTimeout(() => api('POST', '/api/ide/heartbeat', windowInfo(), 5000).catch(() => {}), 300); };
   const claudeActive = () => isClaudeTab(vscode.window.tabGroups.activeTabGroup?.activeTab);
+  // Which chat tab is in front (its title) and the titles of all Claude tabs: the service checks it is the
+  // right chat before typing (several tabs can share a title, then it does not type at all).
+  const tabState = () => {
+    const claudeLabels = [];
+    for (const g of vscode.window.tabGroups.all) for (const t of g.tabs) if (isClaudeTab(t)) claudeLabels.push(t.label);
+    const at = vscode.window.tabGroups.activeTabGroup?.activeTab;
+    return { activeLabel: isClaudeTab(at) ? at.label : null, activeSid: isClaudeTab(at) ? tabSid.get(at) || null : null, claudeLabels };
+  };
+  // Which chat each Claude tab shows, learned when a chat is opened / brought to the front here and when a
+  // typed prompt is confirmed to have arrived. Copies share their original's title, so titles alone can't tell.
+  const tabSid = new WeakMap();
+  const activeTab = () => vscode.window.tabGroups.activeTabGroup?.activeTab;
   let savedClipboard = null; // the user's clipboard while a prompt from Telegram is pasted
   async function runIdeCommand(c) {
     let r = { ok: true };
     try {
       if (c.type === 'open' || c.type === 'reveal') {
         // Claude Code's own command: open (or reveal) a chat in a tab; a prompt goes into its input box, unsent.
+        const before = activeTab();
         await vscode.commands.executeCommand('claude-vscode.editor.open', c.sessionId || undefined, c.type === 'open' ? c.prompt || undefined : undefined);
         await new Promise((res) => setTimeout(res, c.type === 'open' ? 1500 : 600));
-        r = { ok: true, claudeActive: claudeActive() };
+        const after = activeTab();
+        // a different Claude tab came to the front for this chat: that tab shows it
+        if (c.sessionId && after && after !== before && isClaudeTab(after)) tabSid.set(after, c.sessionId);
+        r = { ok: true, claudeActive: claudeActive(), ...tabState() };
       } else if (c.type === 'focus-input') {
         await vscode.commands.executeCommand('claude-vscode.focus');
         await new Promise((res) => setTimeout(res, 350));
-        r = { ok: true, focused: vscode.window.state.focused, claudeActive: claudeActive() };
+        r = { ok: true, focused: vscode.window.state.focused, claudeActive: claudeActive(), ...tabState() };
       } else if (c.type === 'clipboard-set') {
         if (savedClipboard === null) savedClipboard = await vscode.env.clipboard.readText();
         await vscode.env.clipboard.writeText(String(c.text || ''));
@@ -1031,8 +1048,12 @@ function activate(ctx) {
       } else if (c.type === 'clipboard-restore') {
         if (savedClipboard !== null) { await vscode.env.clipboard.writeText(savedClipboard); savedClipboard = null; }
         r = { ok: true };
+      } else if (c.type === 'learn') {
+        const t = activeTab(); // a prompt typed into the tab in front arrived in this chat
+        if (t && isClaudeTab(t) && c.sessionId) tabSid.set(t, c.sessionId);
+        r = { ok: true, ...tabState() };
       } else if (c.type === 'check') {
-        r = { ok: true, focused: vscode.window.state.focused, claudeActive: claudeActive() };
+        r = { ok: true, focused: vscode.window.state.focused, claudeActive: claudeActive(), ...tabState() };
       } else r = { ok: false, error: `unknown command ${c.type}` };
     } catch (e) { r = { ok: false, error: e.message }; }
     api('POST', '/api/ide/result', { id: c.id, ...r }, 5000).catch(() => {});
@@ -1047,6 +1068,64 @@ function activate(ctx) {
   const beatEvery = setInterval(beat, 15000);
   ctx.subscriptions.push({ dispose: () => clearInterval(beatEvery) });
   beat();
+
+  // ── Switch Claude account, right from this window (status bar, or the 👤 button on a Claude chat tab) ──
+  // Claude Code keeps every chat on the account it started on. "Switch and continue this chat" therefore goes
+  // on in a copy on the new account, with the message you type, and opens that copy in a new tab.
+  async function switchAccountFlow() {
+    const st = await api('GET', '/api/state');
+    const acc = st.accounts || {};
+    const items = [];
+    for (const a of acc.accounts || []) {
+      items.push({
+        label: `${a.active ? '$(check)' : a.usable ? '$(account)' : '$(circle-slash)'} ${a.email || a.name}`,
+        description: `5h ${a.five.util}% · week ${a.week.util}%${a.active ? ' · in use' : ''}${!a.usable && !a.active ? ` · ${a.statusLabel || 'not usable'}` : ''}`,
+        name: a.name, active: a.active, email: a.email || a.name,
+      });
+    }
+    items.push({ label: '', kind: vscode.QuickPickItemKind.Separator });
+    items.push({ label: '$(dashboard) Open the Agent Hub', action: 'dashboard' });
+    const pick = await vscode.window.showQuickPick(items, {
+      title: 'Claude account',
+      placeHolder: acc.frozen ? `Frozen on ${hostLabel(acc.frozen)}: unfreeze it in the Agent Hub to switch` : 'Switch Claude Code to…',
+    });
+    if (!pick) return;
+    if (pick.action === 'dashboard') return openPanel(false);
+    if (pick.active) return vscode.window.showInformationMessage(`Claude Code is already on ${pick.email}.`);
+    // a Claude chat in front: offer to take it along
+    const tab = activeTab();
+    let how = 'switch';
+    if (isClaudeTab(tab)) {
+      const h = await vscode.window.showQuickPick([
+        { label: '$(arrow-right) Switch and continue this chat', detail: `This chat goes on in a new tab on ${pick.email}, with its full history and the message you type next.`, v: 'move' },
+        { label: '$(account) Switch only', detail: `New chats use ${pick.email}. Open chats stay on their account (Claude Code offers Continue in a copy).`, v: 'switch' },
+      ], { title: `Switch to ${pick.email}` });
+      if (!h) return;
+      how = h.v;
+    }
+    let sessionId = null, prompt = null;
+    if (how === 'move') {
+      const folder = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath || '';
+      const chats = folder ? await api('GET', `/api/chats?cwd=${encodeURIComponent(folder)}`) : [];
+      sessionId = tabSid.get(tab) || null;
+      if (!sessionId) { const same = chats.filter((c) => c.title === tab.label); if (same.length === 1) sessionId = same[0].id; }
+      if (!sessionId) {
+        const c = await vscode.window.showQuickPick(chats.map((x) => ({ label: x.title, description: new Date(x.updatedAt).toLocaleString(), id: x.id })), { title: 'Which chat should continue?' });
+        if (!c) return;
+        sessionId = c.id;
+      }
+      prompt = await vscode.window.showInputBox({ title: `Message for this chat on ${pick.email}`, prompt: 'It runs in a copy of this chat; the copy opens in a new tab when the reply is ready.', value: 'Continue where you stopped.', ignoreFocusOut: true });
+      if (prompt === undefined) return;
+    }
+    await api('POST', '/api/accounts/switch', { name: pick.name });
+    if (how === 'move') {
+      await api('POST', '/api/chats/continue', { sessionId, prompt });
+      vscode.window.showInformationMessage(`Switched to ${pick.email}. This chat continues in a copy; it opens in a new tab when the reply is ready.`);
+    } else {
+      vscode.window.showInformationMessage(`Switched to ${pick.email}. New chats use it.`);
+    }
+    refreshState();
+  }
 
   async function onMessage(w, m) {
     try {
@@ -1263,6 +1342,7 @@ function activate(ctx) {
     vscode.commands.registerCommand('cam.dashboard', () => openPanel(false)),
     vscode.commands.registerCommand('cam.newAgent', async () => { await openPanel(false); }),
     vscode.commands.registerCommand('cam.refresh', () => refreshState({ platforms: true })),
+    vscode.commands.registerCommand('cam.switchAccount', () => switchAccountFlow().catch((e) => vscode.window.showErrorMessage(`Agent Hub: ${e.message}`))),
   );
   refreshState();
   const timer = setInterval(() => refreshState(), 20000);
