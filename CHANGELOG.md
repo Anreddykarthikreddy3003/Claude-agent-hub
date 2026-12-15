@@ -4,6 +4,15 @@ All notable changes to this project are listed here. The format follows [Keep a 
 
 ## [Unreleased]
 
+### Added
+- Telegram remote: a menu. A keyboard at the bottom of the chat (💬 Chats, ➕ New chat, 🪟 Windows, 📷 Screen, 👤 Accounts, ⚙️ Settings) and Telegram's "/" command list; screens that update in place instead of piling up messages.
+  - 💬 Chats: recent chats with their state, page by page; tap one for its card (folder, window, last reply, a waiting question) with ✍️ Send a message, 📖 Read, 📷 Screenshot, ⏎ Enter, ⎋ Esc, ⏹ Stop, 🔀 Continue in a copy and ⬅️ All chats.
+  - ✍️ Send a message opens the reply box for that chat; later messages keep going to it until another chat is picked.
+  - ➕ New chat: pick a folder (open windows first, then recent folders), then type the first message.
+  - 👤 Accounts: usage of every account, Switch (with a confirmation, since a switch stops open chats), Freeze / Unfreeze, Agent Hub on / off.
+  - ⚙️ Settings: on/off buttons for sending every reply, typing into the open tab and continuing cut-off chats; background runs "ask first" or "edits only" ("anything" stays a computer-only setting).
+  - Every reply, question and screenshot carries ✍️ Reply, 📖 Read, 📷 Screen, ⏎ Enter, ⎋ Esc and ⋯ More.
+
 ## [1.1.0] - 2026-12-14
 
 ### Added

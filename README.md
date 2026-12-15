@@ -60,6 +60,7 @@ Claude Agent Hub makes **your Claude Code chat the master**. You describe the se
 
 **Telegram remote**
 - Run every Claude chat on the computer from Telegram: each tab, in every Antigravity or VS Code window, in every folder. It lives in the background service, so it keeps working when the Claude account switches.
+- A menu instead of commands: 💬 Chats, ➕ New chat, 🪟 Windows, 📷 Screen, 👤 Accounts and ⚙️ Settings sit at the bottom of the chat; tap a chat for its card and ✍️ Send a message.
 - In a Telegram group with Topics, each chat gets its own topic: its prompts and replies, plus buttons to read it, take a screenshot of its tab, press Enter or Esc in it, or continue it in a copy. A direct chat with the bot works too.
 - A message is typed into the chat's open tab and sent, and delivery is checked in the chat file. Without an open tab, or when the chat belongs to another account than the active one, it runs in the background (continuing in a copy when needed), and the copy opens in a new tab in that folder's window.
 - After an account switch, chats that were cut off mid-reply continue in a copy on the new account by themselves.

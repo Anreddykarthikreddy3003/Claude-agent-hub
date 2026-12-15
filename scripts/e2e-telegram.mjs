@@ -65,7 +65,14 @@ const fake = http.createServer(async (req, res) => {
       log('  bot → [photo]', m.photo?.length || 0, 'bytes');
       return respond(res, { message_id: m.id });
     }
-    case 'answerCallbackQuery': case 'editMessageReplyMarkup': case 'editMessageText': return respond(res, true);
+    case 'editMessageText': { // a menu updated in place: recorded like a new message with the same id
+      const m = { id: body.message_id, chat: body.chat_id, text: body.text, markup: body.reply_markup, edited: true };
+      sent.push(m);
+      log('  bot ✎', JSON.stringify(m.text).slice(0, 140));
+      return respond(res, { message_id: body.message_id, text: body.text });
+    }
+    case 'setMyCommands': commandsSet = body.commands || []; return respond(res, true);
+    case 'answerCallbackQuery': case 'editMessageReplyMarkup': return respond(res, true);
     default: return respond(res, true);
   }
 });
@@ -75,7 +82,11 @@ function userSay(text, replyTo) {
   log('user →', text);
   push({ message: { message_id: ++messageId, from: { id: USER, first_name: 'E2E' }, chat: { id: USER, type: 'private' }, date: Date.now() / 1000 | 0, text, ...(replyTo ? { reply_to_message: { message_id: replyTo } } : {}) } });
 }
-function userClick(data) { log('user ⊙', data); push({ callback_query: { id: String(++messageId), from: { id: USER }, data, message: { message_id: 1, chat: { id: USER } } } }); }
+// a tap on a button of the bot's message `msgId` (menus are edited in place)
+function userClick(data, msgId = 1) { log('user ⊙', data); push({ callback_query: { id: String(++messageId), from: { id: USER }, data, message: { message_id: msgId, chat: { id: USER }, text: '' } } }); }
+let commandsSet = null;
+const buttonsOf = (m) => (m?.markup?.inline_keyboard || []).flat();
+const keyboardOf = (m) => (m?.markup?.keyboard || []).flat().map((b) => b.text);
 
 async function waitSent(pred, timeoutMs, from = 0) {
   const end = Date.now() + timeoutMs;
@@ -110,7 +121,11 @@ async function startDaemon(env = {}) {
   throw new Error('the service did not start');
 }
 
+// E2E_ONLY=<regex>: run only matching steps (plus the setup every step needs), to spend fewer Claude prompts.
+const ONLY = process.env.E2E_ONLY ? new RegExp(process.env.E2E_ONLY, 'i') : null;
+const ALWAYS = /service restarts|window on the test folder|setup with a bot token|pairing|\/new types a prompt/;
 async function step(name, fn) {
+  if (ONLY && !ONLY.test(name) && !ALWAYS.test(name)) return false;
   log(`▶ ${name}`);
   try {
     const detail = await fn();
@@ -217,8 +232,8 @@ try {
   await step('pairing: code from the bot, entered on the computer', async () => {
     const n = sent.length;
     userSay('hello');
-    const m = must(await waitSent((x) => /Pairing code: (\w+)/.test(x.text || ''), 20000, n), 'no pairing code');
-    const code = /Pairing code: (\w+)/.exec(m.text)[1];
+    const m = must(await waitSent((x) => /🔑 (\w+)/.test(x.text || ''), 20000, n), 'no pairing code');
+    const code = /🔑 (\w+)/.exec(m.text)[1];
     const st = await hub('POST', '/api/telegram/pair', { code });
     must(st.paired, 'not paired');
     must(await waitSent((x) => /Paired/.test(x.text || ''), 10000, n), 'no "Paired" message');
@@ -236,9 +251,18 @@ try {
   await step('/windows lists the test window', async () => {
     const n = sent.length;
     userSay('/windows');
-    const m = must(await waitSent((x) => /Open windows/.test(x.text || ''), 15000, n), 'no answer');
+    const m = must(await waitSent((x) => /🪟 Windows/.test(x.text || ''), 15000, n), 'no answer');
     must(m.text.includes(FOLDER_NAME), 'test folder missing');
-    return m.text.split('\n').filter((l) => l.includes('🪟')).length + ' windows';
+    must(buttonsOf(m).some((b) => b.text.includes(FOLDER_NAME)), 'no buttons for the window');
+  });
+
+  await step('menu: after pairing, the main menu and the "/" command list are there', async () => {
+    const n = sent.length;
+    userSay('/start');
+    const m = must(await waitSent((x) => keyboardOf(x).length, 15000, n), 'no main menu keyboard');
+    for (const label of ['💬 Chats', '➕ New chat', '🪟 Windows', '📷 Screen', '👤 Accounts', '⚙️ Settings']) must(keyboardOf(m).includes(label), `menu lacks ${label}`);
+    must(commandsSet?.some((c) => c.command === 'chats'), 'the "/" command list was not set');
+    return keyboardOf(m).join(' · ');
   });
 
   await step('/new types a prompt into a new tab and the reply arrives', async () => {
@@ -305,6 +329,71 @@ try {
     return `${m.text.split('\n\n').length} messages`;
   });
 
+  await step('menu: 💬 Chats → tap the chat → ✍️ Send a message → typed into its tab', async () => {
+    let n = sent.length;
+    userSay('💬 Chats');
+    const list = must(await waitSent((x) => /💬 Chats/.test(x.text || ''), 15000, n), 'no chat list');
+    must(buttonsOf(list).some((b) => b.callback_data === `s:${sid}`), 'the test chat is not in the list');
+    n = sent.length;
+    userClick(`s:${sid}`, list.id);
+    const card = must(await waitSent((x) => buttonsOf(x).some((b) => b.callback_data === `w:${sid}`), 15000, n), 'no chat card');
+    must(card.edited && card.id === list.id, 'the card did not replace the list in place');
+    must(buttonsOf(card).some((b) => b.callback_data === 'm:c:0'), 'no way back to the list');
+    n = sent.length;
+    userClick(`w:${sid}`, card.id);
+    const ask = must(await waitSent((x) => /Type your message/.test(x.text || ''), 15000, n), 'no "type your message"');
+    must(ask.markup?.force_reply, 'the reply box did not open');
+    const mark = eventsEnd();
+    n = sent.length;
+    userSay('Reply with exactly the word MENUSEND and nothing else.'); // plain message, no reply-to
+    const got = must(await promptedChat('MENUSEND', mark), 'the message did not reach a chat');
+    must(got === sid, `went to ${got.slice(0, 8)} instead of ${sid.slice(0, 8)}`);
+    must(await waitSent((x) => testChat(x) && /MENUSEND/.test(x.text || '') && /🤖/.test(x.text || ''), 240000, n), 'no reply');
+    return 'list → card (edited in place) → message delivered';
+  });
+
+  await step('menu: ⚙️ Settings toggles change in place', async () => {
+    let n = sent.length;
+    userSay('⚙️ Settings');
+    const m = must(await waitSent((x) => /⚙️ Settings/.test(x.text || ''), 15000, n), 'no settings');
+    const b = must(buttonsOf(m).find((x) => x.callback_data === 'set:replies'), 'no replies toggle');
+    must(b.text.startsWith('✅'), 'replies should start on');
+    n = sent.length;
+    userClick('set:replies', m.id);
+    const off = must(await waitSent((x) => x.edited && x.id === m.id, 15000, n), 'not updated in place');
+    must(buttonsOf(off).find((x) => x.callback_data === 'set:replies').text.startsWith('⬜'), 'toggle did not turn off');
+    n = sent.length;
+    userClick('set:replies', m.id);
+    const on = must(await waitSent((x) => x.edited && x.id === m.id, 15000, n), 'not updated back');
+    must(buttonsOf(on).find((x) => x.callback_data === 'set:replies').text.startsWith('✅'), 'toggle did not turn back on');
+    return 'off and on again, same message';
+  });
+
+  await step('menu: 📷 Screen → pick the window → screenshot', async () => {
+    let n = sent.length;
+    userSay('📷 Screen');
+    const m = must(await waitSent((x) => /Screenshot/.test(x.text || '') && buttonsOf(x).length, 15000, n), 'no screen menu');
+    const b = must(buttonsOf(m).find((x) => x.text.includes(FOLDER_NAME)), 'test window missing');
+    n = sent.length;
+    userClick(b.callback_data, m.id);
+    const shot = must(await waitSent((x) => x.photo || /Screenshot failed/.test(x.text || ''), 30000, n), 'no screenshot');
+    must(shot.photo?.length > 5000, shot.text);
+  });
+
+  await step('menu: ➕ New chat → pick the folder → first message', async () => {
+    let n = sent.length;
+    userSay('➕ New chat');
+    const m = must(await waitSent((x) => /New chat/.test(x.text || '') && buttonsOf(x).length, 15000, n), 'no folder list');
+    const b = must(buttonsOf(m).find((x) => x.text.includes(FOLDER_NAME)), 'test folder missing');
+    n = sent.length;
+    userClick(b.callback_data, m.id);
+    must(await waitSent((x) => /Type the first message/.test(x.text || '') && x.markup?.force_reply, 15000, n), 'no "type the first message"');
+    n = sent.length;
+    userSay('Reply with exactly the word MENUNEW and nothing else.');
+    must(await waitSent((x) => /New chat started/.test(x.text || ''), 60000, n), 'not started in a tab');
+    must(await waitSent((x) => testChat(x) && /MENUNEW/.test(x.text || '') && /🤖/.test(x.text || ''), 240000, n), 'no reply');
+  });
+
   await step('/bg runs in the background (as a copy) and reports back', async () => {
     const n = sent.length;
     userSay('/bg Reply with exactly the word PONG3 and nothing else.', chatMsg.id);
@@ -350,14 +439,23 @@ try {
   await step('/sessions lists the chat', async () => {
     const n = sent.length;
     userSay('/sessions');
-    const m = must(await waitSent((x) => /Recent chats/.test(x.text || ''), 15000, n), 'no list');
-    must(m.text.includes(FOLDER_NAME), 'test folder missing');
+    const m = must(await waitSent((x) => /💬 Chats/.test(x.text || ''), 15000, n), 'no list');
+    must(buttonsOf(m).some((b) => b.text.includes(FOLDER_NAME)), 'test folder missing');
+  });
+
+  await step('menu: 👤 Accounts shows the accounts with buttons', async () => {
+    const n = sent.length;
+    userSay('👤 Accounts');
+    const m = must(await waitSent((x) => /Claude accounts/.test(x.text || ''), 30000, n), 'no accounts screen');
+    must(buttonsOf(m).some((b) => /Freeze|Unfreeze/.test(b.text)), 'no Freeze button');
+    must(buttonsOf(m).some((b) => /Agent Hub/.test(b.text)), 'no Agent Hub on/off button');
+    return `${(m.text.match(/5h \d+%/g) || []).length} accounts`;
   });
 
   await step('/status answers', async () => {
     const n = sent.length;
     userSay('/status');
-    must(await waitSent((x) => /<pre>/.test(x.text || ''), 15000, n), 'no status');
+    must(await waitSent((x) => /Claude accounts/.test(x.text || ''), 30000, n), 'no status');
   });
 } finally {
   log('cleanup');

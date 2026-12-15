@@ -130,7 +130,7 @@ async function threadFor(sid) {
 }
 
 /** Send text (HTML) to the main chat or to a chat's topic. Long text is split. Returns the last message. */
-async function say(html, { sid = null, buttons = null, header = true, thread = undefined } = {}) {
+async function say(html, { sid = null, buttons = null, header = true, thread = undefined, keyboard = null } = {}) {
   const s = load();
   if (!s.chatId || !s.token || s.enabled === false) return null; // off: nothing leaves the computer
   const th = thread !== undefined ? thread : await threadFor(sid);
@@ -146,6 +146,7 @@ async function say(html, { sid = null, buttons = null, header = true, thread = u
     const params = { chat_id: s.chatId, text: body, parse_mode: 'HTML', disable_web_page_preview: true };
     if (th) params.message_thread_id = th;
     if (buttons && i === parts.length - 1) params.reply_markup = { inline_keyboard: buttons };
+    else if (keyboard && i === parts.length - 1) params.reply_markup = keyboard; // bottom menu or a "type your message" prompt
     try {
       last = await api('sendMessage', params);
     } catch (e) {
@@ -169,9 +170,10 @@ function md(text) {
   return out.join('').replace(/\*\*([^*\n]+)\*\*/g, '<b>$1</b>').replace(/`([^`\n]+)`/g, '<code>$1</code>');
 }
 
+/** Buttons under every message about a chat (its replies, questions, screenshots). */
 const sessionButtons = (sid) => [
-  [{ text: '📖 Read', callback_data: `r:${sid}` }, { text: '📷 Screenshot', callback_data: `p:${sid}` }],
-  [{ text: '⏎ Enter', callback_data: `k:${sid}:e` }, { text: '⎋ Esc', callback_data: `k:${sid}:x` }, { text: '🔀 Continue in a copy', callback_data: `c:${sid}` }],
+  [{ text: '✍️ Reply', callback_data: `w:${sid}` }, { text: '📖 Read', callback_data: `r:${sid}` }, { text: '📷 Screen', callback_data: `p:${sid}` }],
+  [{ text: '⏎ Enter', callback_data: `k:${sid}:e` }, { text: '⎋ Esc', callback_data: `k:${sid}:x` }, { text: '⋯ More', callback_data: `s:${sid}` }],
 ];
 
 // ───────────── sending prompts ─────────────
@@ -234,6 +236,7 @@ Look with 📷 Screenshot and answer with ⏎ Enter or ⎋ Esc, then send your m
   }
   if (!forceBackground && s.mode === 'tab' && w) {
     const res = await typeIntoTab({ sessionId: r, cwd: info.cwd, prompt: text, guard: () => dialogIn(r) });
+    if (res.ok && res.shortened) { await say(`⚠️ Sent to the tab in <b>${esc(res.window)}</b>, but it arrived shortened:\n<i>${esc(res.shortened)}</i>\nSend the rest as a new message if needed.`, { sid: r, buttons: sessionButtons(r) }); return; }
     if (res.ok) { await say(`✅ Sent to the tab in <b>${esc(res.window)}</b>. The reply follows when it is done.`, { sid: r }); return; }
     if (res.dialog) { await say(`✋ A dialog appeared in the tab ("${esc(res.dialog)}") just before sending, so nothing was typed. Look with 📷 Screenshot and answer with ⏎ Enter or ⎋ Esc first.`, { sid: r, buttons: sessionButtons(r) }); return; }
     if (res.typed) { await say(`⚠️ The prompt was typed into the tab, but it did not show up in the chat. Check with 📷 Screenshot before sending it again.`, { sid: r, buttons: sessionButtons(r) }); return; }
@@ -249,9 +252,11 @@ Look with 📷 Screenshot and answer with ⏎ Enter or ⎋ Esc, then send your m
 /** Start a new chat in a folder. */
 async function newChat(folderQuery, prompt) {
   const wins = listWindows();
-  const q = String(folderQuery || '').toLowerCase();
-  let w = wins.find((x) => x.folders.some((f) => path.basename(f).toLowerCase() === q)) || wins.find((x) => x.folders.some((f) => path.basename(f).toLowerCase().includes(q)));
-  let cwd = w?.folders.find((f) => path.basename(f).toLowerCase().includes(q)) || null;
+  // an exact folder (from the New chat menu) or a name to look up (from /new <folder> <prompt>)
+  const exact = path.isAbsolute(String(folderQuery || '')) && fs.existsSync(folderQuery) ? folderQuery : null;
+  const q = (exact ? path.basename(exact) : String(folderQuery || '')).toLowerCase();
+  let w = exact ? windowFor(exact) : wins.find((x) => x.folders.some((f) => path.basename(f).toLowerCase() === q)) || wins.find((x) => x.folders.some((f) => path.basename(f).toLowerCase().includes(q)));
+  let cwd = exact || w?.folders.find((f) => path.basename(f).toLowerCase().includes(q)) || null;
   if (!cwd) {
     const known = listSessions({ hours: 24 * 14, max: 80 }).find((x) => x.folder.toLowerCase() === q || x.folder.toLowerCase().includes(q));
     cwd = known?.cwd || null;
@@ -424,75 +429,235 @@ async function autoContinue(list, switchAt) {
   }
 }
 
-// ───────────── commands ─────────────
-const HELP = `<b>Agent Hub remote</b>
-Reply inside a chat's topic (or to one of its messages) to send it a prompt.
+// ───────────── menus ─────────────
+// A bottom keyboard for the main sections, and tap-through screens that update in place (edited, not re-sent),
+// so the chat stays tidy. Every action has a button; typed commands still work for those who like them.
 
-<b>Chats</b>
-/sessions recent chats in every folder
-/windows open IDE windows and their Claude tabs
-/use &lt;id&gt; pick the chat for plain messages (direct chat)
-/read [n] last messages of the chat
-/shot screenshot of the chat's tab · /shot &lt;folder&gt; a window · /screen everything
-/new &lt;folder&gt; &lt;prompt&gt; start a new chat
-/key enter|esc|up|down|1-9 press a key in the chat's tab
-/continue [prompt] continue the chat in a copy
-/bg &lt;prompt&gt; run this prompt in the background
-/stop stop a background run (or Esc in the tab)
+const MENU = { chats: '💬 Chats', new: '➕ New chat', windows: '🪟 Windows', screen: '📷 Screen', accounts: '👤 Accounts', settings: '⚙️ Settings' };
+const MAIN_KEYBOARD = {
+  keyboard: [[{ text: MENU.chats }, { text: MENU.new }], [{ text: MENU.windows }, { text: MENU.screen }], [{ text: MENU.accounts }, { text: MENU.settings }]],
+  resize_keyboard: true,
+  is_persistent: true,
+  input_field_placeholder: 'Choose from the menu, or type a message',
+};
+/** Telegram's "/" menu. */
+const COMMANDS = [
+  { command: 'menu', description: 'Main menu' },
+  { command: 'chats', description: 'Your Claude chats' },
+  { command: 'new', description: 'Start a new chat' },
+  { command: 'windows', description: 'Open IDE windows' },
+  { command: 'screen', description: 'Screenshot' },
+  { command: 'accounts', description: 'Claude accounts and usage' },
+  { command: 'settings', description: 'Settings' },
+  { command: 'help', description: 'How it works' },
+];
+async function registerCommands() {
+  try { await api('setMyCommands', { commands: COMMANDS }); } catch {}
+}
 
-<b>Accounts</b>
-/status · /switch [name] · /freeze · /unfreeze
-/on · /off (the whole Agent Hub) · /agents (helper agents)
+const HELP = `<b>❓ How it works</b>
 
-<b>Settings</b>
-/mode tab|background · /replies on|off · /autocontinue on|off
-/here (in a group: use this group) · /dm (back to the direct chat)`;
+<b>Talk to a chat</b>
+Open 💬 Chats, tap a chat, then ✍️ Send a message. Everything you type after that goes to that chat, until you pick another one. You can also reply (swipe left) to any message of a chat.
 
+<b>What you get here</b>
+Every finished reply, and every question Claude asks (answer it with ⏎ Enter or ⎋ Esc after a look with 📷 Screen).
+
+<b>Buttons on a chat</b>
+✍️ Reply · 📖 Read the last messages · 📷 Screenshot of its tab · ⏎ Enter · ⎋ Esc · ⋯ More (stop, continue in a copy).
+
+<b>Good to know</b>
+• Messages are typed into the chat's open tab. If that is not possible (screen locked, tab busy with a question), the bot tells you and can run it in the background instead.
+• After an account switch, chats that were cut off continue by themselves in a copy.
+• Only you can use this bot.
+
+<i>Typed commands also work: /chats /new /windows /screen /accounts /settings /menu</i>`;
+
+/** Show a screen: edit the menu message the button belongs to, or send a new one. */
+async function view(q, html, buttons) {
+  const s = load();
+  const m = q?.message;
+  if (m?.message_id && m.text !== undefined) {
+    try {
+      await api('editMessageText', { chat_id: m.chat?.id ?? s.chatId, message_id: m.message_id, text: html, parse_mode: 'HTML', disable_web_page_preview: true, reply_markup: { inline_keyboard: buttons || [] } });
+      return;
+    } catch (e) {
+      if (/not modified/i.test(e.message)) return;
+    }
+  }
+  return say(html, { buttons, thread: null, header: false });
+}
+
+// short keys for folders in buttons (callback data is limited to 64 bytes)
+const folderKeys = new Map(); // key → folder path
+function folderKey(cwd) {
+  for (const [k, v] of folderKeys) if (v === cwd) return k;
+  const k = crypto.randomBytes(3).toString('hex');
+  folderKeys.set(k, cwd);
+  if (folderKeys.size > 200) folderKeys.delete(folderKeys.keys().next().value);
+  return k;
+}
+
+// What the next typed message is for (after ✍️ Send a message or ➕ New chat → folder).
+let awaiting = null; // { kind: 'send', sid } | { kind: 'new', cwd }, at
+const takeAwaiting = () => { const a = awaiting; awaiting = null; return a && Date.now() - a.at < 15 * 60e3 ? a : null; };
+
+async function home() {
+  const s = load();
+  const act = activeAccount();
+  const st = loadState();
+  const talking = !s.forum && s.current ? getSession(cur(s.current)) : null;
+  const lines = [
+    '<b>🏠 Agent Hub</b>',
+    `👤 ${esc(act.email || act.name || 'no saved account active')}${st.frozen ? ' · 🧊 frozen' : ''}`,
+    `🪟 ${listWindows().length} window(s) · 💬 ${listSessions({ hours: 24, max: 50 }).length} chat(s) today`,
+    `⚙️ Agent Hub ${hubEnabled() ? 'on' : '<b>off</b> (background runs need it on)'}`,
+  ];
+  if (talking) lines.push('', `✍️ Your messages go to: <b>${esc(sessionLabel(talking))}</b>`);
+  lines.push('', 'Choose from the menu below.');
+  return say(lines.join('\n'), { thread: null, keyboard: MAIN_KEYBOARD });
+}
+
+const stateIcon = (x) => (busy.has(x.id) ? '🔄' : x.apiError ? '⚠️' : '💬');
+
+async function chatsMenu(q, page = 0) {
+  const s = load();
+  const keep = new Set([...Object.keys(s.alias), ...Object.keys(s.agents)]);
+  const all = listSessions({ hours: 72, max: 40, keep });
+  if (!all.length) return view(q, '<b>💬 Chats</b>\n\nNo Claude chats in the last 3 days. Start one with ➕ New chat.', [[{ text: '➕ New chat', callback_data: 'm:n' }]]);
+  const per = 8;
+  const pages = Math.ceil(all.length / per);
+  page = Math.max(0, Math.min(page, pages - 1));
+  const list = all.slice(page * per, page * per + per);
+  const buttons = list.map((x) => [{ text: `${stateIcon(x)} ${x.folder} · ${x.title} · ${ago(x.updatedAt).replace(' ago', '')}`.slice(0, 62), callback_data: `s:${x.id}` }]);
+  const nav = [];
+  if (page > 0) nav.push({ text: '◀️ Newer', callback_data: `m:c:${page - 1}` });
+  nav.push({ text: '🔄 Refresh', callback_data: `m:c:${page}` });
+  if (page < pages - 1) nav.push({ text: 'Older ▶️', callback_data: `m:c:${page + 1}` });
+  buttons.push(nav);
+  return view(q, `<b>💬 Chats</b>${pages > 1 ? ` · page ${page + 1} of ${pages}` : ''}\nTap a chat to open it.\n🔄 replying now · ⚠️ ended with an error`, buttons);
+}
+
+async function chatCard(q, sid) {
+  const info = getSession(cur(sid));
+  if (!info) return view(q, '⚠️ That chat is not on this computer any more.', [[{ text: '⬅️ All chats', callback_data: 'm:c:0' }]]);
+  const act = activeAccount();
+  const w = windowFor(info.cwd);
+  const other = info.owner && act.uuid && info.owner !== act.uuid;
+  const dialog = dialogIn(info.id);
+  const lines = [
+    `<b>${esc(info.title)}</b>`,
+    `📁 ${esc(info.folder)} · ${w ? '🪟 open in a window' : 'not open in a window'}`,
+    `${busy.has(info.id) ? '🔄 replying now' : `🕑 last activity ${ago(info.updatedAt)}`}${other ? ' · 🔀 other account (a message continues it in a copy)' : ''}`,
+  ];
+  if (dialog) lines.push(`❓ Waiting for your answer: ${esc(dialog)}`);
+  if (info.lastReply) lines.push('', `🤖 ${md(info.lastReply.slice(0, 700))}${info.lastReply.length > 700 ? '…' : ''}`);
+  const id = info.id;
+  return view(q, lines.join('\n'), [
+    [{ text: '✍️ Send a message', callback_data: `w:${id}` }],
+    [{ text: '📖 Read', callback_data: `r:${id}` }, { text: '📷 Screenshot', callback_data: `p:${id}` }],
+    [{ text: '⏎ Enter', callback_data: `k:${id}:e` }, { text: '⎋ Esc', callback_data: `k:${id}:x` }, { text: '⏹ Stop', callback_data: `x:${id}` }],
+    [{ text: '🔀 Continue in a copy', callback_data: `c:${id}` }],
+    [{ text: '⬅️ All chats', callback_data: 'm:c:0' }],
+  ]);
+}
+
+async function askMessage(sid) {
+  const info = getSession(cur(sid));
+  if (!info) return say('⚠️ That chat is not on this computer any more.');
+  const s = load();
+  awaiting = { kind: 'send', sid: info.id, at: Date.now() };
+  if (!s.forum) set({ current: info.id });
+  return say(`✍️ Type your message for <b>${esc(sessionLabel(info))}</b>.\nYour next messages go to this chat too, until you pick another one in 💬 Chats.`, {
+    thread: null, header: false, keyboard: { force_reply: true, input_field_placeholder: `Message to ${info.title}`.slice(0, 64) },
+  });
+}
+
+async function newMenu(q) {
+  const seen = new Set();
+  const rows = [];
+  for (const w of listWindows()) for (const f of w.folders) if (!seen.has(f.toLowerCase())) { seen.add(f.toLowerCase()); rows.push([{ text: `🪟 ${path.basename(f)}`, callback_data: `n:${folderKey(f)}` }]); }
+  for (const x of listSessions({ hours: 24 * 14, max: 60 })) {
+    if (rows.length >= 10) break;
+    if (x.cwd && !seen.has(x.cwd.toLowerCase()) && fs.existsSync(x.cwd)) { seen.add(x.cwd.toLowerCase()); rows.push([{ text: `📁 ${x.folder}`, callback_data: `n:${folderKey(x.cwd)}` }]); }
+  }
+  if (!rows.length) return view(q, '<b>➕ New chat</b>\n\nNo folder found. Open a folder in Antigravity first.', null);
+  return view(q, '<b>➕ New chat</b>\nWhich folder?\n🪟 open in a window (the chat opens in a new tab) · 📁 recent folder (runs in the background)', rows);
+}
+
+async function askFirstMessage(cwd) {
+  awaiting = { kind: 'new', cwd, at: Date.now() };
+  return say(`➕ New chat in <b>${esc(path.basename(cwd))}</b>. Type the first message.`, { thread: null, header: false, keyboard: { force_reply: true, input_field_placeholder: `First message for ${path.basename(cwd)}`.slice(0, 64) } });
+}
+
+async function windowsMenu(q) {
+  const ws = listWindows();
+  if (!ws.length) return view(q, '<b>🪟 Windows</b>\n\nNo IDE window reports in. Open a folder in Antigravity (with the Agent Hub extension), or reload its window.', null);
+  const text = ['<b>🪟 Windows</b>'];
+  const rows = [];
+  for (const w of ws) {
+    const name = w.folders.map((f) => path.basename(f)).join(', ') || '(no folder)';
+    text.push('', `<b>${esc(name)}</b>${w.focused ? ' · in front' : ''}`);
+    text.push(w.claudeTabs.length ? w.claudeTabs.map((t) => `${t.active ? '▶️' : '•'} ${esc(t.label)}`).join('\n') : '<i>no Claude tabs</i>');
+    if (w.folders[0]) rows.push([{ text: `📷 ${name}`.slice(0, 40), callback_data: `pw:${folderKey(w.folders[0])}` }, { text: '➕ New chat here', callback_data: `n:${folderKey(w.folders[0])}` }]);
+  }
+  rows.push([{ text: '🔄 Refresh', callback_data: 'm:w' }]);
+  return view(q, text.join('\n'), rows);
+}
+
+async function screenMenu(q) {
+  const rows = listWindows().filter((w) => w.folders[0]).map((w) => [{ text: `🪟 ${w.folders.map((f) => path.basename(f)).join(', ')}`.slice(0, 50), callback_data: `pw:${folderKey(w.folders[0])}` }]);
+  rows.push([{ text: '🖥 The whole screen', callback_data: 'ps' }]);
+  return view(q, '<b>📷 Screenshot</b>\nWhich one?', rows);
+}
+
+async function accountsMenu(q, note = '') {
+  const { snapshot } = await import('../collector.mjs');
+  const { st, views } = snapshot();
+  const lines = ['<b>👤 Claude accounts</b>'];
+  const rows = [];
+  for (const v of views) {
+    const active = v.name === st.active;
+    const state = v.status === 'ok' ? '' : ` · ${v.status === 'session-limit' ? '5-hour limit' : v.status === 'weekly-limit' ? 'weekly limit' : v.status === 'needs-login' ? 'needs sign-in' : v.status}`;
+    lines.push(`${active ? '🟢' : v.usable ? '⚪' : '🔴'} <b>${esc(v.email || v.name)}</b>${active ? ' (in use)' : ''}`);
+    lines.push(`    5h ${v.five.util}% · week ${v.week.util}%${state}`);
+    if (!active && v.usable && !st.frozen) rows.push([{ text: `🔄 Switch to ${v.email || v.name}`.slice(0, 60), callback_data: `sw:${v.name}` }]);
+  }
+  if (!views.length) lines.push('', 'No Claude account saved yet (Agent Hub → Accounts on the computer).');
+  if (st.frozen) lines.push('', `🧊 Frozen on ${esc(acctLabel(st.frozen.name))}: no switching until you unfreeze.`);
+  lines.push('', `⚙️ Agent Hub is ${hubEnabled() ? 'on' : '<b>off</b>'}`);
+  if (note) lines.push('', note);
+  rows.push([st.frozen ? { text: '🔓 Unfreeze', callback_data: 'uf' } : { text: '🧊 Freeze the account in use', callback_data: 'fz' }]);
+  rows.push([hubEnabled() ? { text: '⏸ Turn the Agent Hub off', callback_data: 'hub:0' } : { text: '▶️ Turn the Agent Hub on', callback_data: 'hub:1' }, { text: '🔄 Refresh', callback_data: 'm:a' }]);
+  return view(q, lines.join('\n'), rows);
+}
+
+async function settingsMenu(q) {
+  const s = load();
+  const box = (on) => (on ? '✅' : '⬜');
+  const perm = { ask: 'ask before commands', edit: 'edits only, no questions', full: 'anything, no questions' }[s.permission] || s.permission;
+  return view(q, [
+    '<b>⚙️ Settings</b>',
+    '',
+    '<b>Send every reply</b>: each finished reply of every chat is posted here.',
+    '<b>Type into the open tab</b>: messages appear in the chat\'s tab on the computer. Off: they run in the background.',
+    '<b>Continue cut-off chats</b>: after an account switch, chats that were replying go on in a copy by themselves.',
+    `<b>Background runs</b>: ${esc(perm)}.`,
+  ].join('\n'), [
+    [{ text: `${box(s.replies !== false)} Send every reply`, callback_data: 'set:replies' }],
+    [{ text: `${box(s.mode !== 'background')} Type into the open tab`, callback_data: 'set:mode' }],
+    [{ text: `${box(s.autoContinue !== false)} Continue cut-off chats`, callback_data: 'set:auto' }],
+    [{ text: `🔐 Background runs: ${s.permission === 'edit' ? 'edits only' : s.permission === 'full' ? 'anything' : 'ask first'}`, callback_data: 'set:perm' }],
+  ]);
+}
+
+// ───────────── chat actions ─────────────
 function contextSid(msg) {
   const s = load();
   if (s.forum && msg.message_thread_id && s.threads[msg.message_thread_id]) return s.threads[msg.message_thread_id];
   const rep = msg.reply_to_message?.message_id;
   if (rep && s.msgMap[rep]) return s.msgMap[rep];
   return s.forum ? null : s.current || null;
-}
-
-function sessionsList() {
-  const s = load();
-  const keep = new Set([...Object.keys(s.alias), ...Object.keys(s.agents)]);
-  const list = listSessions({ hours: 72, max: 16, keep });
-  if (!list.length) return { text: 'No Claude chats in the last 3 days.', buttons: null };
-  const act = activeAccount();
-  const byFolder = {};
-  for (const x of list) (byFolder[x.folder] ||= []).push(x);
-  let text = '<b>Recent chats</b>\n';
-  const buttons = [];
-  for (const [folder, xs] of Object.entries(byFolder)) {
-    const w = windowFor(xs[0].cwd);
-    text += `\n📁 <b>${esc(folder)}</b>${w ? ' · window open' : ''}\n`;
-    for (const x of xs) {
-      const state = busy.has(x.id) ? '🔄' : x.apiError ? '⚠️' : '💬';
-      const other = x.owner && act.uuid && x.owner !== act.uuid ? ' · other account' : '';
-      text += `${state} ${esc(x.title)} <code>#${short(x.id)}</code> · ${ago(x.updatedAt)}${other}\n`;
-      buttons.push([{ text: `${state} ${folder} · ${x.title}`.slice(0, 60), callback_data: `s:${x.id}` }]);
-    }
-  }
-  return { text, buttons };
-}
-
-async function sessionCard(sid) {
-  const info = getSession(sid);
-  if (!info) return say('⚠️ Chat not found.');
-  const act = activeAccount();
-  const w = windowFor(info.cwd);
-  const owner = info.owner ? acctLabel(ownerName(info.owner)) || 'an account not saved here' : 'unknown';
-  const lines = [
-    `<b>${esc(sessionLabel(info))}</b> <code>#${short(info.id)}</code>`,
-    `Folder: <code>${esc(info.cwd)}</code>`,
-    `Account: ${esc(owner)}${info.owner && act.uuid && info.owner !== act.uuid ? ' (not the active one: a message continues it in a copy)' : ''}`,
-    `Window: ${w ? esc(windowFolderName(w)) + ' (open)' : 'not open'} · ${busy.has(info.id) ? 'replying now' : 'last activity ' + ago(info.updatedAt)}`,
-  ];
-  if (info.lastReply) lines.push('', `🤖 ${md(info.lastReply.slice(0, 1200))}`);
-  return say(lines.join('\n'), { sid: info.id, buttons: sessionButtons(info.id), header: false });
 }
 
 async function showChat(sid, n = 6) {
@@ -518,29 +683,51 @@ async function key(sid, k) {
   const keys = KEYS[String(k).toLowerCase()] || (/^[1-9]$/.test(k) ? k : null);
   if (!keys) return say('Keys: enter, esc, up, down, left, right, tab, 1-9.');
   const r = await pressKeys({ sessionId: sid, cwd: info.cwd, keys });
-  return say(r.ok ? `⌨️ Pressed ${esc(k)} in the tab.` : `⚠️ ${esc(r.error)}`, { sid, buttons: sessionButtons(sid) });
+  const name = { e: 'Enter', enter: 'Enter', x: 'Esc', esc: 'Esc' }[String(k).toLowerCase()] || k;
+  return say(r.ok ? `⌨️ Pressed ${esc(name)} in the tab.` : `⚠️ ${esc(r.error)}`, { sid, buttons: sessionButtons(sid) });
 }
 
+async function stopChat(sid) {
+  const s = load();
+  const a = s.agents[root(sid)] ? getAgent(s.agents[root(sid)]) : null;
+  if (a && a.status === 'working') { const { stop } = await import('../hub/runner.mjs'); stop(a.id); return say('⏹ Background run stopped.', { sid }); }
+  return key(sid, 'esc');
+}
+
+async function continueCopy(sid, text) {
+  const info = getSession(cur(sid));
+  if (!info) return say('⚠️ Chat not found.');
+  await say('🔀 Continuing in a copy…', { sid: info.id });
+  return runBackground(info.id, info, text || 'Continue where you stopped.', { fork: true, openAfter: !!windowFor(info.cwd) });
+}
+
+// ───────────── typed commands (all of them also have buttons) ─────────────
 async function command(msg, text) {
   const s = load();
   const [cmdRaw, ...rest] = text.trim().split(/\s+/);
   const cmd = cmdRaw.toLowerCase().replace(/@.*$/, '');
   const arg = rest.join(' ');
   const sid = contextSid(msg);
-  const needSid = () => { if (!sid) { say(s.forum ? 'Use this inside a chat\'s topic.' : 'Pick a chat first: /sessions'); return false; } return true; };
+  const needSid = () => { if (!sid) { say(s.forum ? 'Use this inside a chat\'s topic.' : 'Pick a chat first in 💬 Chats.'); return false; } return true; };
   switch (cmd) {
-    case '/start': case '/help': return say(HELP);
-    case '/sessions': { const l = sessionsList(); return say(l.text, { buttons: l.buttons, thread: null }); }
-    case '/windows': {
-      const ws = listWindows();
-      if (!ws.length) return say('No IDE window reports in (open a folder in Antigravity; the Agent Hub extension must be installed).');
-      return say('<b>Open windows</b>\n' + ws.map((w) => `\n🪟 <b>${esc(w.folders.map((f) => path.basename(f)).join(', ') || '(no folder)')}</b>${w.focused ? ' · in front' : ''}\n` + (w.claudeTabs.length ? w.claudeTabs.map((t) => `   ${t.active ? '▶️' : '•'} ${esc(t.label)}`).join('\n') : '   no Claude tabs')).join('\n'), { thread: null });
+    case '/start': case '/menu': return home();
+    case '/help': return say(HELP, { thread: null });
+    case '/chats': case '/sessions': return chatsMenu(null, 0);
+    case '/windows': return windowsMenu(null);
+    case '/accounts': case '/status': return accountsMenu(null);
+    case '/settings': return settingsMenu(null);
+    case '/screen': return arg ? command(msg, `/shot ${arg}`) : screenMenu(null);
+    case '/new': {
+      if (!rest.length) return newMenu(null);
+      const [folder, ...p] = rest;
+      if (!p.length) return say('Usage: /new &lt;folder&gt; &lt;message&gt;, or just /new for the menu.');
+      return newChat(folder, p.join(' '));
     }
     case '/use': {
       const info = getSession(arg);
-      if (!info) return say('Chat not found. Use the id from /sessions (the first 8 characters are enough).');
+      if (!info) return say('Chat not found. Pick one in 💬 Chats.');
       set({ current: info.id });
-      return sessionCard(info.id);
+      return chatCard(null, info.id);
     }
     case '/read': return needSid() && showChat(cur(sid), Math.min(Number(arg) || 6, 20));
     case '/shot': {
@@ -550,54 +737,43 @@ async function command(msg, text) {
         return sendShot(null, w.folders[0], windowFolderName(w));
       }
       if (sid) { const info = getSession(cur(sid)); return sendShot(cur(sid), info?.cwd, info ? sessionLabel(info) : ''); }
-      return sendShot(null, null, 'Screen');
-    }
-    case '/screen': return sendShot(null, null, 'Screen');
-    case '/new': {
-      const [folder, ...p] = rest;
-      if (!folder || !p.length) return say('Usage: /new &lt;folder&gt; &lt;prompt&gt;');
-      return newChat(folder, p.join(' '));
+      return screenMenu(null);
     }
     case '/key': return needSid() && key(cur(sid), arg || 'enter');
-    case '/continue': {
-      if (!needSid()) return;
-      const info = getSession(cur(sid));
-      if (!info) return say('⚠️ Chat not found.');
-      await say('🔀 Continuing in a copy…', { sid });
-      return runBackground(info.id, info, arg || 'Continue where you stopped.', { fork: true, openAfter: !!windowFor(info.cwd) });
-    }
-    case '/bg': return needSid() && (arg ? deliver(sid, arg, { forceBackground: true }) : say('Usage: /bg &lt;prompt&gt;'));
-    case '/stop': {
-      if (!needSid()) return;
-      const a = s.agents[root(sid)] ? getAgent(s.agents[root(sid)]) : null;
-      if (a && a.status === 'working') { const { stop } = await import('../hub/runner.mjs'); stop(a.id); return say('⏹ Background run stopped.', { sid }); }
-      return key(cur(sid), 'esc');
-    }
-    case '/status': { const { statusText } = await import('../report.mjs'); return say(`<pre>${esc(statusText())}</pre>`, { thread: null }); }
+    case '/continue': return needSid() && continueCopy(sid, arg);
+    case '/bg': return needSid() && (arg ? deliver(sid, arg, { forceBackground: true }) : say('Usage: /bg &lt;message&gt;'));
+    case '/stop': return needSid() && stopChat(cur(sid));
     case '/switch': {
       const sw = await import('../switcher.mjs');
-      if (!arg) { const r = await sw.autoSwitchIfNeeded('telegram'); return say(r?.switched ? `Switched to ${esc(acctLabel(r.to))}.` : 'No switch needed (or no better account). Use /switch &lt;name&gt;.'); }
+      if (!arg) { const r = await sw.autoSwitchIfNeeded('telegram'); return say(r?.switched ? `Switched to ${esc(acctLabel(r.to))}.` : 'No switch needed. Pick an account in 👤 Accounts.'); }
       const r = await sw.switchTo(arg, 'manual (Telegram)');
       return say(r.changed ? `🔄 Switched to ${esc(acctLabel(r.to))}.` : `Already on ${esc(acctLabel(r.to))}.`);
     }
     case '/freeze': { const r = await (await import('../switcher.mjs')).freezeActive(); return say(`🧊 Frozen on ${esc(acctLabel(r.frozen))}.`); }
-    case '/unfreeze': { const r = await (await import('../switcher.mjs')).unfreeze(); return say(r.unfrozen ? `Unfrozen.${r.switched ? ` Switched to ${esc(acctLabel(r.to))}.` : ''}` : 'Nothing was frozen.'); }
-    case '/on': case '/off': saveConfig({ enabled: cmd === '/on' }); appendLog('settings-changed', { enabled: cmd === '/on', via: 'telegram' }); bus.emit('accountsChanged'); return say(cmd === '/on' ? '▶️ Agent Hub on.' : '⏸ Agent Hub off: nothing runs on its own. Telegram keeps working.');
+    case '/unfreeze': { const r = await (await import('../switcher.mjs')).unfreeze(); return say(r.unfrozen ? `🔓 Unfrozen.${r.switched ? ` Switched to ${esc(acctLabel(r.to))}.` : ''}` : 'Nothing was frozen.'); }
+    case '/on': case '/off': setHub(cmd === '/on'); return say(cmd === '/on' ? '▶️ Agent Hub on.' : '⏸ Agent Hub off: nothing runs on its own. Telegram keeps working.');
     case '/agents': {
       const list = listAgents().filter((a) => a.status !== 'removed').slice(-15);
       return say(list.length ? '<b>Helper agents</b>\n' + list.map((a) => `• ${esc(a.name)} (${a.platform}) · ${esc(a.status)}${a.lastReply ? `: ${esc(a.lastReply.slice(0, 80))}` : ''}`).join('\n') : 'No helper agents.');
     }
-    case '/mode': if (!['tab', 'background'].includes(arg)) return say(`Mode: <b>${s.mode}</b>. Use /mode tab or /mode background.`); set({ mode: arg }); return say(`Mode: ${arg}.`);
-    case '/replies': set({ replies: arg !== 'off' }); return say(`Replies from every chat: ${arg !== 'off' ? 'on' : 'off'}.`);
-    case '/autocontinue': set({ autoContinue: arg !== 'off' }); return say(`Continue cut-off chats after a switch: ${arg !== 'off' ? 'on' : 'off'}.`);
+    case '/mode': if (!['tab', 'background'].includes(arg)) return settingsMenu(null); set({ mode: arg }); return say(`Mode: ${arg}.`);
+    case '/replies': set({ replies: arg !== 'off' }); return say(`Send every reply: ${arg !== 'off' ? 'on' : 'off'}.`);
+    case '/autocontinue': set({ autoContinue: arg !== 'off' }); return say(`Continue cut-off chats: ${arg !== 'off' ? 'on' : 'off'}.`);
     case '/here': {
       if (msg.chat.type === 'private') return say('Send /here inside the group you want to use.');
       set({ chatId: msg.chat.id, forum: !!msg.chat.is_forum, chatTitle: msg.chat.title || '', topics: {}, threads: {} });
-      return say(msg.chat.is_forum ? '✅ This group is now the remote. Each chat gets its own topic (the bot needs to be an admin who can manage topics).' : '✅ This group is now the remote. Turn on Topics in the group settings to get one topic per chat.', { thread: null });
+      await say(msg.chat.is_forum ? '✅ This group is now the remote. Each chat gets its own topic (the bot needs to be an admin who can manage topics).' : '✅ This group is now the remote. Turn on Topics in the group settings to get one topic per chat.', { thread: null });
+      return home();
     }
-    case '/dm': set({ chatId: s.userId, forum: false, chatTitle: '' }); return say('✅ Using the direct chat again.');
-    default: return say('Unknown command. /help');
+    case '/dm': set({ chatId: s.userId, forum: false, chatTitle: '' }); await say('✅ Using the direct chat again.'); return home();
+    default: return say('I don\'t know that command. Use the menu below, or /help.', { thread: null, keyboard: MAIN_KEYBOARD });
   }
+}
+
+function setHub(on) {
+  saveConfig({ enabled: on });
+  appendLog('settings-changed', { enabled: on, via: 'telegram' });
+  bus.emit('accountsChanged');
 }
 
 // ───────────── incoming updates ─────────────
@@ -606,22 +782,53 @@ async function onCallback(q) {
   if (q.from?.id !== s.userId) return;
   const [kind, a, b] = String(q.data || '').split(':');
   await api('answerCallbackQuery', { callback_query_id: q.id }).catch(() => {});
-  if (kind === 'a') {
-    const p = approvals.get(a);
-    if (!p) return say('That question already expired.');
-    approvals.delete(a);
-    clearTimeout(p.timer);
-    p.resolve(b === 'y');
-    if (p.messageId) await api('editMessageReplyMarkup', { chat_id: s.chatId, message_id: p.messageId, reply_markup: { inline_keyboard: [[{ text: b === 'y' ? '✅ Allowed' : '⛔ Denied', callback_data: 'noop' }]] } }).catch(() => {});
-    return;
+  switch (kind) {
+    case 'a': {
+      const p = approvals.get(a);
+      if (!p) return say('That question already expired.');
+      approvals.delete(a);
+      clearTimeout(p.timer);
+      p.resolve(b === 'y');
+      if (p.messageId) await api('editMessageReplyMarkup', { chat_id: s.chatId, message_id: p.messageId, reply_markup: { inline_keyboard: [[{ text: b === 'y' ? '✅ Allowed' : '⛔ Denied', callback_data: 'noop' }]] } }).catch(() => {});
+      return;
+    }
+    case 'm': // menus
+      if (a === 'c') return chatsMenu(q, Number(b) || 0);
+      if (a === 'n') return newMenu(q);
+      if (a === 'w') return windowsMenu(q);
+      if (a === 'a') return accountsMenu(q);
+      if (a === 's') return settingsMenu(q);
+      return;
+    case 's': if (!s.forum) set({ current: cur(a) }); return chatCard(q, a); // a chat's card
+    case 'w': return askMessage(a);
+    // Read, Screenshot, Enter and Esc act on exactly the chat the button was made for.
+    case 'r': return showChat(a);
+    case 'p': { const info = getSession(a); return sendShot(a, info?.cwd, info ? sessionLabel(info) : ''); }
+    case 'k': return key(a, b);
+    case 'x': return stopChat(a);
+    case 'c': return continueCopy(a);
+    case 'n': { const cwd = folderKeys.get(a); return cwd ? askFirstMessage(cwd) : newMenu(q); }
+    case 'pw': { const cwd = folderKeys.get(a); return cwd ? sendShot(null, cwd, path.basename(cwd)) : screenMenu(q); }
+    case 'ps': return sendShot(null, null, 'Screen');
+    case 'sw': { // switching stops open chats: ask first
+      return view(q, `🔄 Switch Claude Code to <b>${esc(acctLabel(a))}</b>?\n\nChats that are open on the current account stop and continue in a copy when you send them a message.`, [[{ text: '✅ Switch', callback_data: `swy:${a}` }, { text: '✖️ Cancel', callback_data: 'm:a' }]]);
+    }
+    case 'swy': {
+      const r = await (await import('../switcher.mjs')).switchTo(a, 'manual (Telegram)').catch((e) => ({ error: e.message }));
+      return accountsMenu(q, r.error ? `⚠️ ${esc(r.error)}` : r.changed ? `✅ Switched to ${esc(acctLabel(r.to))}.` : `Already on ${esc(acctLabel(r.to))}.`);
+    }
+    case 'fz': { const r = await (await import('../switcher.mjs')).freezeActive().catch((e) => ({ error: e.message })); return accountsMenu(q, r.error ? `⚠️ ${esc(r.error)}` : `🧊 Frozen on ${esc(acctLabel(r.frozen))}.`); }
+    case 'uf': { await (await import('../switcher.mjs')).unfreeze().catch(() => {}); return accountsMenu(q, '🔓 Unfrozen.'); }
+    case 'hub': setHub(a === '1'); return accountsMenu(q, a === '1' ? '▶️ Agent Hub on.' : '⏸ Agent Hub off: nothing runs on its own. Telegram keeps working.');
+    case 'set': {
+      if (a === 'replies') set({ replies: s.replies === false });
+      if (a === 'mode') set({ mode: s.mode === 'background' ? 'tab' : 'background' });
+      if (a === 'auto') set({ autoContinue: s.autoContinue === false });
+      if (a === 'perm') settings({ permission: s.permission === 'edit' ? 'ask' : 'edit' }); // "anything" only on the computer
+      return settingsMenu(q);
+    }
+    case 'q': { const t = pendingText.get(b); pendingText.delete(b); if (!t) return; if (!s.forum) set({ current: a }); return deliver(a, t); }
   }
-  if (kind === 's') { if (!s.forum) set({ current: a }); return sessionCard(cur(a)); }
-  // Read, Screenshot, Enter and Esc all act on exactly the chat the button was made for.
-  if (kind === 'r') return showChat(a);
-  if (kind === 'p') { const info = getSession(a); return sendShot(a, info?.cwd, info ? sessionLabel(info) : ''); }
-  if (kind === 'k') return key(a, b); // exactly the chat the button belongs to (e.g. the one that asked)
-  if (kind === 'c') { const info = getSession(cur(a)); if (!info) return; await say('🔀 Continuing in a copy…', { sid: a }); return runBackground(info.id, info, 'Continue where you stopped.', { fork: true, openAfter: !!windowFor(info.cwd) }); }
-  if (kind === 'q') { const t = pendingText.get(b); pendingText.delete(b); if (!t) return; set({ current: a }); return deliver(a, t); }
 }
 const pendingText = new Map();
 
@@ -633,7 +840,7 @@ async function onMessage(msg) {
     if (msg.chat.type !== 'private') return;
     const code = crypto.randomBytes(3).toString('hex').toUpperCase();
     set({ pair: { code, userId: msg.from.id, name: [msg.from.first_name, msg.from.username && `@${msg.from.username}`].filter(Boolean).join(' '), at: Date.now() } });
-    await call(s.token, 'sendMessage', { chat_id: msg.chat.id, text: `Pairing code: ${code}\n\nEnter it on your computer: Agent Hub → Home → Telegram → Pair, or run: cam telegram pair ${code}\nThe code is valid for 10 minutes.` });
+    await call(s.token, 'sendMessage', { chat_id: msg.chat.id, text: `👋 Hi! To connect this bot to your computer, enter this code there:\n\n🔑 ${code}\n\nAgent Hub → Home → Telegram → Enter code (or run: cam telegram pair ${code}).\nThe code is valid for 10 minutes.` });
     appendLog('telegram-pair-code', { from: msg.from.id });
     return;
   }
@@ -643,14 +850,30 @@ async function onMessage(msg) {
     return;
   }
   if (!text.trim()) return say('Only text messages for now.');
-  if (text.startsWith('/')) return command(msg, text);
+  // main menu buttons
+  const menu = Object.entries(MENU).find(([, label]) => label === text.trim())?.[0];
+  if (menu) {
+    awaiting = null;
+    if (menu === 'chats') return chatsMenu(null, 0);
+    if (menu === 'new') return newMenu(null);
+    if (menu === 'windows') return windowsMenu(null);
+    if (menu === 'screen') return screenMenu(null);
+    if (menu === 'accounts') return accountsMenu(null);
+    if (menu === 'settings') return settingsMenu(null);
+  }
+  if (text.startsWith('/')) { awaiting = null; return command(msg, text); }
+  // the message the bot asked for (✍️ Send a message / ➕ New chat)
+  const want = takeAwaiting();
+  if (want?.kind === 'new') return newChat(want.cwd, text);
+  if (want?.kind === 'send') return deliver(want.sid, text);
   const sid = contextSid(msg);
   if (sid) return deliver(sid, text);
   // no chat chosen yet: ask which one
-  const key = crypto.randomBytes(3).toString('hex');
-  pendingText.set(key, text);
+  const k = crypto.randomBytes(3).toString('hex');
+  pendingText.set(k, text);
   const l = listSessions({ hours: 72, max: 8 });
-  return say('Which chat should get this?', { buttons: l.map((x) => [{ text: `${x.folder} · ${x.title}`.slice(0, 60), callback_data: `q:${x.id}:${key}` }]), thread: null });
+  if (!l.length) return say('There is no chat to send this to. Start one with ➕ New chat.', { thread: null, keyboard: MAIN_KEYBOARD });
+  return say('Which chat should get this?', { buttons: l.map((x) => [{ text: `${stateIcon(x)} ${x.folder} · ${x.title}`.slice(0, 60), callback_data: `q:${x.id}:${k}` }]), thread: null });
 }
 
 // ───────────── loops ─────────────
@@ -719,7 +942,7 @@ export function startBridge() {
   lastSwitchSeen = loadState().lastSwitch?.at || 0;
   bus.on('agent', (a) => { onAgent(a).catch((e) => appendLog('telegram-error', { error: e.message })); });
   watchLoop();
-  if (S.token && S.enabled !== false) pollLoop();
+  if (S.token && S.enabled !== false) { pollLoop(); if (S.userId) registerCommands(); }
 }
 
 function restartPolling() {
@@ -747,7 +970,9 @@ export async function pair(code) {
   if (String(code || '').trim().toUpperCase() !== p.code) throw new Error('Wrong code.');
   set({ userId: p.userId, userName: p.name, chatId: p.userId, forum: false, pair: null });
   appendLog('telegram-paired', { user: p.userId });
-  await say(`✅ Paired. This bot now answers only you.\n\n${HELP}`);
+  await registerCommands();
+  await say('✅ Paired. This bot now answers only you.', { thread: null });
+  await home();
   return status();
 }
 
@@ -780,6 +1005,7 @@ export function disconnect() {
 export async function test() {
   const s = load();
   if (!s.chatId) throw new Error('Not paired yet.');
-  await say(`👋 Agent Hub is connected. ${listWindows().length} IDE window(s) report in. /help`);
+  await say(`👋 Agent Hub is connected. ${listWindows().length} IDE window(s) report in.`, { thread: null });
+  await home();
   return { ok: true };
 }

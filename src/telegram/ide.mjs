@@ -122,7 +122,7 @@ export function typeIntoTab({ sessionId = null, cwd, prompt, guard = null }) {
         if (!clip.ok) { lastErr = clip.error || 'The clipboard could not be set.'; continue; }
         const pasted = await win('key', { folder, keys: '^a^v' }); // replace whatever is in the input box
         if (!pasted.ok) { lastErr = pasted.error; continue; }
-        await sleep(400);
+        await sleep(1000); // let the pasted text land fully in the input box (Enter too early sends it cut short)
       }
       const late = guard?.();
       if (late) { if (sessionId) ideCommand(w.windowId, 'clipboard-restore', {}); return { ok: false, dialog: late }; }
@@ -133,12 +133,20 @@ export function typeIntoTab({ sessionId = null, cwd, prompt, guard = null }) {
     if (sessionId) ideCommand(w.windowId, 'clipboard-restore', {});
     if (!done) return { ok: false, error: lastErr || 'The prompt could not be typed.' };
     // Delivered = Claude Code's prompt hook fired for this folder with this text (or it is in the chat file).
-    const want = String(prompt).trim().slice(0, 60);
+    // Compare loosely (spacing, the first 40 characters); a shorter arrival is reported, never hidden.
+    const flat = (t) => String(t || '').replace(/\s+/g, ' ').trim();
+    const sentText = flat(prompt);
+    const want = sentText.slice(0, 40);
     const c = norm(cwd);
     for (let i = 0; i < 20; i++) {
       await sleep(1000);
-      const hit = readHookEvents(mark).events.find((e) => e.ev === 'prompt' && (sessionId ? e.sid === sessionId : norm(e.cwd) === c) && String(e.prompt || '').trim().startsWith(want));
-      if (hit) return { ok: true, window: folder, sessionId: hit.sid };
+      const hit = readHookEvents(mark).events.find((e) => e.ev === 'prompt' && (sessionId ? e.sid === sessionId : norm(e.cwd) === c) && flat(e.prompt).startsWith(want));
+      if (hit) {
+        // the hook keeps the first 300 characters: compare what both sides have
+        const got = flat(hit.prompt);
+        const shortened = got.length < Math.min(sentText.length, 300);
+        return { ok: true, window: folder, sessionId: hit.sid, ...(shortened ? { shortened: got } : {}) };
+      }
       if (sessionId && promptArrived(sessionId, prompt, since)) return { ok: true, window: folder, sessionId };
     }
     return { ok: false, error: 'The prompt did not arrive in the chat.', typed: true };
