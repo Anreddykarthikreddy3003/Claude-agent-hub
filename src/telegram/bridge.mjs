@@ -889,6 +889,7 @@ async function pollLoop() {
     try {
       const updates = await call(s.token, 'getUpdates', { offset: (s.offset || 0) + 1, timeout: 45, allowed_updates: ['message', 'callback_query'] }, { timeoutMs: 60000 });
       backoff = 2000;
+      conflictSince = 0;
       if (s.lastError) set({ lastError: null });
       for (const u of updates) {
         s.offset = u.update_id;
@@ -905,7 +906,17 @@ async function pollLoop() {
       }
     } catch (e) {
       if (e.code === 'ETIMEDOUT') continue;
-      set({ lastError: e.code === 401 ? 'The bot token is not valid any more.' : e.code === 409 ? 'Another program is reading this bot (only one Agent Hub per bot).' : e.message });
+      if (e.code === 409) {
+        // A webhook blocks reading: remove it (this bot is read by polling only).
+        if (/webhook/i.test(e.message)) { await call(s.token, 'deleteWebhook', {}).catch(() => {}); continue; }
+        // Right after a restart, Telegram keeps the old connection for up to a minute: only a lasting
+        // conflict is a problem (the same bot on another computer, or Claude Code's own Telegram plugin).
+        conflictSince ||= Date.now();
+        if (Date.now() - conflictSince > 90e3) set({ lastError: 'Another program is reading this bot: the same bot token on another computer, or in Claude Code\'s own Telegram plugin. Use a separate bot for each computer.' });
+        await sleep(5000);
+        continue;
+      }
+      set({ lastError: e.code === 401 ? 'The bot token is not valid any more.' : e.message });
       if (e.code === 401) break;
       await sleep(backoff);
       backoff = Math.min(backoff * 2, 60000);
@@ -946,10 +957,13 @@ export function startBridge() {
 }
 
 function restartPolling() {
-  if (polling) return;
+  // Clear a pending stop first: after Disconnect + Set up, the old loop may still be waiting on Telegram;
+  // it then simply goes on (with the new token) instead of ending and leaving nothing reading.
   stopRequested = false;
+  if (polling) return;
   pollLoop();
 }
+let conflictSince = 0;
 
 // ───────────── setup (dashboard / CLI via the hub API) ─────────────
 export async function setup(token) {

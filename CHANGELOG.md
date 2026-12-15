@@ -12,6 +12,9 @@ All notable changes to this project are listed here. The format follows [Keep a 
   - 👤 Accounts: usage of every account, Switch (with a confirmation, since a switch stops open chats), Freeze / Unfreeze, Agent Hub on / off.
   - ⚙️ Settings: on/off buttons for sending every reply, typing into the open tab and continuing cut-off chats; background runs "ask first" or "edits only" ("anything" stays a computer-only setting).
   - Every reply, question and screenshot carries ✍️ Reply, 📖 Read, 📷 Screen, ⏎ Enter, ⎋ Esc and ⋯ More.
+### Fixed
+- Telegram remote: "Another program is reading this bot" showed right after every restart of the service (Telegram keeps the old connection for up to a minute). Only a conflict that lasts over 90 seconds is shown now, with the real causes: the same bot on another computer, or in Claude Code's own Telegram plugin. A webhook on the bot (which also blocks reading) is removed automatically.
+- Telegram remote: after Disconnect followed by Set up, the bot could stop reading messages until the service restarted.
 
 ## [1.1.0] - 2026-12-14
 
