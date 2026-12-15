@@ -6,6 +6,8 @@ All notable changes to this project are listed here. The format follows [Keep a 
 
 ### Fixed
 - An account was not switched when a chat reached its limit while Anthropic's usage numbers lagged or the usage check was refused (HTTP 429). When a chat ends with "You've hit your 5-hour / weekly limit", the account is now marked used up at once and Claude Code switches.
+- Chats stuck at a limit were not continued after a switch: background task notifications in the chat counted as "it went on"; only chats of the account just left were considered (a chat can be stuck on an account left earlier); "You've hit your monthly spend limit" was not recognised; and the 2-minute wait was lost when the service restarted. All four are fixed; the continuation is remembered across restarts and runs once per switch.
+- When no Agent Hub window reports in for the chat's folder, the continued copy can't open in a tab by itself: a notification now says where to find it (Claude Code → Past sessions).
 - Chats were not continued after a switch when the old tab was typed into ("continue") or another chat ran in the same folder; only a copy made by hand cancels it now. Chats stopped with "can't continue on your current sign-in" are continued too.
 
 ### Added

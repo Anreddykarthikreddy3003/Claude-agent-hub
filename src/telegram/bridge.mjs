@@ -313,6 +313,13 @@ async function onAgent(a) {
       const r = await ideCommand(w.windowId, 'reveal', { sessionId: newSid });
       if (r.ok) opened = `\n\n🗂 Opened in a tab in <b>${esc(windowFolderName(w))}</b>.`;
     }
+    if (!opened) {
+      // no Agent Hub window for that folder (not open, or not reloaded since the update): say where it is
+      const info = getSession(newSid);
+      const name = info?.title || 'the chat';
+      opened = `\n\n🗂 Open it in Claude Code: Past sessions → "${esc(name)}" (no Agent Hub window reported in for ${esc(path.basename(t.cwd))}).`;
+      notify(`"${name}" continued`, `Open it in Claude Code from Past sessions in ${path.basename(t.cwd)}. (Reload that window once to have copies open by themselves.)`);
+    }
   }
   if (a.status === 'done') {
     const reply = a.lastReply || '(no text reply)';
@@ -394,27 +401,35 @@ async function onHookEvent(e) {
 }
 
 // ───────────── account switches ─────────────
-let lastSwitchSeen = 0;
 
+const busyAtSwitch = new Map(); // switch time → chats that were replying then
+
+/**
+ * Every switch: announce it once, and 90 seconds later continue the chats it left stuck, once. Both are
+ * remembered in telegram.json, so a restart of the service neither repeats nor loses them (switches older
+ * than 30 minutes are not acted on any more).
+ */
 async function watchSwitch() {
-  const st = loadState();
-  const sw = st.lastSwitch;
-  if (!sw?.at || sw.at <= lastSwitchSeen) return;
-  const first = lastSwitchSeen === 0;
-  lastSwitchSeen = sw.at;
-  if (first) return; // service just started: don't replay an old switch
+  const sw = loadState().lastSwitch;
+  if (!sw?.at) return;
   const s = load();
-  const busyIds = new Set([...busy.entries()].filter(([, b]) => Date.now() - b.since < 2 * 3600e3).map(([id]) => id));
-  let text = `🔄 Claude account switched: <b>${esc(acctLabel(sw.from))}</b> → <b>${esc(acctLabel(sw.to))}</b>
-${esc(sw.reason || '')}`;
-  text += s.autoContinue !== false
-    ? '\n\nChats that hit the limit or were cut off continue in a copy on the new account in about 2 minutes (a new tab opens).'
-    : '\n\nContinuing cut-off chats is off: use 🔀 Continue in a copy on a chat.';
-  await say(text);
-  if (s.autoContinue === false) return;
-  const at = sw.at;
+  const age = Date.now() - sw.at;
+  if ((s.announcedSwitchAt || 0) < sw.at) {
+    set({ announcedSwitchAt: sw.at });
+    busyAtSwitch.set(sw.at, new Set([...busy.entries()].filter(([, x]) => Date.now() - x.since < 2 * 3600e3).map(([id]) => id)));
+    if (age < 30 * 60e3) {
+      let text = `🔄 Claude account switched: <b>${esc(acctLabel(sw.from))}</b> → <b>${esc(acctLabel(sw.to))}</b>\n${esc(sw.reason || '')}`;
+      text += s.autoContinue !== false
+        ? '\n\nChats that hit the limit or were cut off continue in a copy on the new account in about 2 minutes (a new tab opens).'
+        : '\n\nContinuing cut-off chats is off: use 🔀 Continue in a copy on a chat.';
+      await say(text);
+    }
+  }
+  if ((s.continuedSwitchAt || 0) >= sw.at || age < 90e3) return;
+  set({ continuedSwitchAt: sw.at });
+  if (s.autoContinue === false || age > 30 * 60e3) return;
   const fromUuid = loadAccounts().find((x) => x.name === sw.from)?.uuid || null;
-  setTimeout(() => autoContinue({ switchAt: at, fromUuid, busyIds }).catch((e) => appendLog('auto-continue-error', { error: e.message })), 90e3).unref?.();
+  await autoContinue({ switchAt: sw.at, fromUuid, busyIds: busyAtSwitch.get(sw.at) || new Set() }).catch((err) => appendLog('auto-continue-error', { error: err.message }));
 }
 
 /** After a switch: continue chats that hit the limit or were cut off, in a copy on the new account. */
@@ -954,7 +969,8 @@ export function startBridge() {
   if (started) return;
   started = true;
   load();
-  lastSwitchSeen = loadState().lastSwitch?.at || 0;
+  // first start with this version: don't act on a switch from before it
+  if (S.announcedSwitchAt === undefined) { const at = loadState().lastSwitch?.at || 0; S.announcedSwitchAt = at; S.continuedSwitchAt = at; save(); }
   bus.on('agent', (a) => { onAgent(a).catch((e) => appendLog('telegram-error', { error: e.message })); });
   watchLoop();
   if (S.token && S.enabled !== false) { pollLoop(); if (S.userId) registerCommands(); }

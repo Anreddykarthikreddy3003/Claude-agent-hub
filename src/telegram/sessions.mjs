@@ -277,7 +277,7 @@ export function openDialog(sid) {
 /** Claude Code refusing to continue a chat of another account. */
 export const SIGNIN_RE = /can.?t continue on your current sign-?in|another account'?s? session/i;
 
-export const LIMIT_RE = /hit your (5-hour |weekly |session |usage )?limit|usage limit|limit (reached|resets)|out of (usage )?credits|rate.?limit|\b429\b/i;
+export const LIMIT_RE = /hit your [\w -]{0,30}limit|usage limit|limit (reached|resets)|out of (usage )?credits|rate.?limit|\b429\b/i;
 
 /**
  * Chats to continue in a copy after Claude Code switched away from an account (pure, for tests):
@@ -291,7 +291,8 @@ export function chatsToContinue({ sessions, events, busyIds = new Set(), switchA
   const out = [];
   for (const s of sessions) {
     if (activeUuid && s.owner === activeUuid) continue;
-    if (fromUuid && s.owner && s.owner !== fromUuid) continue;
+    // any chat of an account other than the one in use, not only of the account just left: a chat can be
+    // stuck on an account that was switched away from earlier
     const recent = s.lastAt >= switchAt - 30 * 60e3;
     const limited = !!s.apiError && LIMIT_RE.test(s.apiError) && recent;
     // stopped because it belongs to the old account ("can't continue on your current sign-in")

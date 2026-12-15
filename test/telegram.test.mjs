@@ -186,3 +186,14 @@ test('the limit message in a chat marks the account as used up at once', async (
   fs.appendFileSync(tp, line({ type: 'assistant', timestamp: new Date().toISOString(), message: { content: [{ type: 'text', text: 'All done.' }] } }));
   assert.equal(await markLimitFromChat('B', tp), false, 'last reply is a normal one');
 });
+
+test('the stuck Videos chat from the report is continued', () => {
+  // 07:32:01 the chat (account 6) hits its 5-hour limit; 07:32:58 switch 6→1; 07:42 "can't continue on your
+  // current sign-in"; 08:01:26 monthly spend limit; 08:01:31 switch 1→3; background task notifications after it.
+  const T = Date.parse('2026-12-15T08:01:31Z');
+  const chat = { id: 'videos', cwd: 'c:/Users/me/Videos', owner: 'acct6', updatedAt: T + 180e3, lastAt: T - 5e3, apiError: "You've hit your monthly spend limit · raise it at https://claude.ai/settings/usage · your 5-hour limit resets 2pm" };
+  const events = [1, 2, 3].map((k) => ({ t: T + k * 60e3, ev: 'prompt', sid: 'videos', cwd: chat.cwd, prompt: '<task-notification> status failed' }));
+  const pick = S.chatsToContinue({ sessions: [chat], events, busyIds: new Set(), switchAt: T, fromUuid: 'acct1', activeUuid: 'acct3', now: T + 120e3 });
+  assert.deepEqual(pick, [{ id: 'videos', reason: 'limit' }]);
+  assert.ok(S.LIMIT_RE.test("You've hit your monthly spend limit"), 'monthly spend limit counts');
+});
