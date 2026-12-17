@@ -4,16 +4,15 @@ All notable changes to this project are listed here. The format follows [Keep a 
 
 ## [Unreleased]
 
+### Removed
+- Continuing chats automatically after an account switch (a copy of a chat that hit the limit, opened in a new tab), with its on/off switches in the dashboard and in Telegram. It did not work reliably. The switch notices no longer ask to continue in a new chat. Switching itself is unchanged, including switching at once when a chat shows the limit message.
+
 ### Fixed
 - Security: desktop notifications put their text (which can include chat titles) into a PowerShell command, quoted with straight quotes only; curly quotes could break out of it. The text is now passed as environment variables and read as plain data.
 - An account was not switched when a chat reached its limit while Anthropic's usage numbers lagged or the usage check was refused (HTTP 429). When a chat ends with "You've hit your 5-hour / weekly limit", the account is now marked used up at once and Claude Code switches.
-- Chats stuck at a limit were not continued after a switch: background task notifications in the chat counted as "it went on"; only chats of the account just left were considered (a chat can be stuck on an account left earlier); "You've hit your monthly spend limit" was not recognised; and the 2-minute wait was lost when the service restarted. All four are fixed; the continuation is remembered across restarts and runs once per switch.
-- When no Agent Hub window reports in for the chat's folder, the continued copy can't open in a tab by itself: a notification now says where to find it (Claude Code → Past sessions).
-- Chats were not continued after a switch when the old tab was typed into ("continue") or another chat ran in the same folder; only a copy made by hand cancels it now. Chats stopped with "can't continue on your current sign-in" are continued too.
 
 ### Added
 - Switch the Claude account from the IDE window: click the account in the status bar, or the 👤 button on a Claude chat tab. The list shows every account with its 5-hour and weekly usage. "Switch and continue this chat" carries the chat over: it goes on in a copy on the new account with the message you type (default "Continue where you stopped."), and the copy opens in a new tab. "Switch only" changes the account for new chats.
-- Chats continue by themselves after an account switch, also without Telegram: chats that ended with the limit message ("You've hit your limit") on the old account, or were cut off mid-reply, continue in a copy on the new account about 2 minutes after the switch, in a new tab, with a desktop notification. On/off: Home → Automation → Continue chats after a switch. Needs the Agent Hub switched on.
 
 ### Fixed
 - Telegram remote could type a prompt into the wrong chat when a window had several tabs with the same title (a copy has its original's title) or had just opened. The extension now knows which chat each tab shows (learned when it opens a chat and when a typed prompt arrives); keys are pressed only when the tab in front is exactly that chat, otherwise the prompt runs as a background copy.
@@ -24,7 +23,7 @@ All notable changes to this project are listed here. The format follows [Keep a 
   - ✍️ Send a message opens the reply box for that chat; later messages keep going to it until another chat is picked.
   - ➕ New chat: pick a folder (open windows first, then recent folders), then type the first message.
   - 👤 Accounts: usage of every account, Switch (with a confirmation, since a switch stops open chats), Freeze / Unfreeze, Agent Hub on / off.
-  - ⚙️ Settings: on/off buttons for sending every reply, typing into the open tab and continuing cut-off chats; background runs "ask first" or "edits only" ("anything" stays a computer-only setting).
+  - ⚙️ Settings: on/off buttons for sending every reply, and typing into the open tab; background runs "ask first" or "edits only" ("anything" stays a computer-only setting).
   - Every reply, question and screenshot carries ✍️ Reply, 📖 Read, 📷 Screen, ⏎ Enter, ⎋ Esc and ⋯ More.
 ### Fixed
 - Telegram remote: "Another program is reading this bot" showed right after every restart of the service (Telegram keeps the old connection for up to a minute). Only a conflict that lasts over 90 seconds is shown now, with the real causes: the same bot on another computer, or in Claude Code's own Telegram plugin. A webhook on the bot (which also blocks reading) is removed automatically.

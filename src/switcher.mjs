@@ -266,7 +266,7 @@ export async function autoSwitchIfNeeded(source = 'auto') {
   const reason = switchReason(av);
   try {
     const r = await switchTo(best.name, `${reason} (${source})`);
-    if (r.changed) notify(`Claude account → ${best.email || best.name}`, `${reason}. ${best.email || best.name}: ${whyBest(best)}. Open chats stay on the old account: use Continue in a copy (/fork) to go on.`);
+    if (r.changed) notify(`Claude account → ${best.email || best.name}`, `${reason}. ${best.email || best.name}: ${whyBest(best)}.`);
     return { switched: r.changed, ...r, why: whyBest(best) };
   } catch (e) {
     appendLog('switch-deferred', { to: best.name, error: e.message });

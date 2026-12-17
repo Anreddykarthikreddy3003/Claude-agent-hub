@@ -191,7 +191,7 @@ async function main() {
       const { hub } = await import('../src/hub/client.mjs');
       const show = (t) => console.log(!t.configured ? 'Telegram remote: not set up. Create a bot with @BotFather, then: cam telegram setup <token>'
         : !t.paired ? `Telegram remote: @${t.bot}, waiting for pairing. Send any message to @${t.bot}, then: cam telegram pair <code>`
-        : `Telegram remote: @${t.bot} · ${t.chat} · ${t.enabled ? 'on' : 'off'} · mode ${t.mode} · replies ${t.replies ? 'on' : 'off'} · auto-continue ${t.autoContinue ? 'on' : 'off'}${t.lastError ? `
+        : `Telegram remote: @${t.bot} · ${t.chat} · ${t.enabled ? 'on' : 'off'} · mode ${t.mode} · replies ${t.replies ? 'on' : 'off'}${t.lastError ? `
 Problem: ${t.lastError}` : ''}`);
       const sub = arg || 'status';
       if (sub === 'status') return show(await hub('GET', '/api/telegram'));

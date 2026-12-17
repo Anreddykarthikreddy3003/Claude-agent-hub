@@ -8,7 +8,6 @@
  *  • A prompt goes into the chat's open tab (typed + Enter, delivery checked); otherwise, or if the chat belongs
  *    to another account than the active one, it runs in the background (continuing in a copy when needed) and
  *    the copy is opened in a tab of that folder's window afterwards.
- *  • After an account switch, chats that were cut off mid-reply continue in a copy automatically.
  */
 import fs from 'node:fs';
 import path from 'node:path';
@@ -18,19 +17,16 @@ import { readJson, writeJsonAtomic, sleep, fmtTime, fmtDur } from '../util.mjs';
 import { loadConfig, loadState, loadAccounts, saveConfig, appendLog, hubEnabled } from '../store.mjs';
 import { bus, getAgent, createAgent, patchAgent, listAgents } from '../hub/store.mjs';
 import { call, sendFile, esc, chunks } from './tg.mjs';
-import { listSessions, getSession, readChat, readHookEvents, hookEventsEnd, forkOrigin, forksOf, openDialog, chatsToContinue } from './sessions.mjs';
+import { listSessions, getSession, readChat, readHookEvents, hookEventsEnd, forkOrigin, forksOf, openDialog } from './sessions.mjs';
 import { notify } from '../notify.mjs';
 import { listWindows, windowFor, windowFolderName, typeIntoTab, pressKeys, screenshot, ideCommand } from './ide.mjs';
 
 export const TG_FILE = path.join(DATA, 'telegram.json');
-const CONTINUE_PROMPT = 'Your previous turn was cut off because the Claude account switched. Continue exactly where you stopped.';
-const LIMIT_CONTINUE_PROMPT = 'Your previous turn stopped because the Claude account reached its usage limit; Claude Code is now on another account. Continue exactly where you stopped.';
 
 const DEFAULTS = {
   enabled: true,
   mode: 'tab', // 'tab': type into the open tab when possible; 'background': always run in the background
   replies: true, // send each finished reply of every chat
-  autoContinue: true, // after an account switch, continue cut-off chats in a copy
   permission: 'ask', // background runs: edits allowed, everything else asks in Telegram ('edit' | 'full' for no questions)
 };
 
@@ -54,7 +50,7 @@ export function status() {
   return {
     configured: !!s.token, enabled: s.enabled !== false, bot: s.bot?.username || null, paired: !!s.userId, userName: s.userName || null,
     chat: s.chatId ? (s.forum ? `group "${s.chatTitle || ''}" (one topic per chat)` : s.chatId === s.userId ? 'direct chat' : `group "${s.chatTitle || ''}"`) : null,
-    mode: s.mode, replies: s.replies, autoContinue: s.autoContinue, permission: s.permission, running: polling, lastError: s.lastError || null,
+    mode: s.mode, replies: s.replies, permission: s.permission, running: polling, lastError: s.lastError || null,
     waitingForPair: !!s.token && !s.userId,
   };
 }
@@ -402,52 +398,15 @@ async function onHookEvent(e) {
 
 // ───────────── account switches ─────────────
 
-const busyAtSwitch = new Map(); // switch time → chats that were replying then
-
-/**
- * Every switch: announce it once, and 90 seconds later continue the chats it left stuck, once. Both are
- * remembered in telegram.json, so a restart of the service neither repeats nor loses them (switches older
- * than 30 minutes are not acted on any more).
- */
+/** Every switch: post it to Telegram once (remembered, so a restart doesn't repeat it). */
 async function watchSwitch() {
   const sw = loadState().lastSwitch;
   if (!sw?.at) return;
   const s = load();
-  const age = Date.now() - sw.at;
-  if ((s.announcedSwitchAt || 0) < sw.at) {
-    set({ announcedSwitchAt: sw.at });
-    busyAtSwitch.set(sw.at, new Set([...busy.entries()].filter(([, x]) => Date.now() - x.since < 2 * 3600e3).map(([id]) => id)));
-    if (age < 30 * 60e3) {
-      let text = `🔄 Claude account switched: <b>${esc(acctLabel(sw.from))}</b> → <b>${esc(acctLabel(sw.to))}</b>\n${esc(sw.reason || '')}`;
-      text += s.autoContinue !== false
-        ? '\n\nChats that hit the limit or were cut off continue in a copy on the new account in about 2 minutes (a new tab opens).'
-        : '\n\nContinuing cut-off chats is off: use 🔀 Continue in a copy on a chat.';
-      await say(text);
-    }
-  }
-  if ((s.continuedSwitchAt || 0) >= sw.at || age < 90e3) return;
-  set({ continuedSwitchAt: sw.at });
-  if (s.autoContinue === false || age > 30 * 60e3) return;
-  const fromUuid = loadAccounts().find((x) => x.name === sw.from)?.uuid || null;
-  await autoContinue({ switchAt: sw.at, fromUuid, busyIds: busyAtSwitch.get(sw.at) || new Set() }).catch((err) => appendLog('auto-continue-error', { error: err.message }));
-}
-
-/** After a switch: continue chats that hit the limit or were cut off, in a copy on the new account. */
-async function autoContinue({ switchAt, fromUuid, busyIds }) {
-  const act = activeAccount();
-  const sessions = listSessions({ hours: 4, max: 60 });
-  const pick = chatsToContinue({ sessions, events: readHookEvents(0).events, busyIds, switchAt, fromUuid, activeUuid: act.uuid, copiesOf: (id) => forksOf(new Set([id])) });
-  for (const p of pick) {
-    const info = getSession(p.id);
-    if (!info) continue;
-    const why = p.reason === 'limit' ? 'stopped at the usage limit' : 'was cut off by the account switch';
-    appendLog('auto-continue', { chat: p.id.slice(0, 8), folder: info.folder, reason: p.reason });
-    if (!hubEnabled()) { await say(`ℹ️ <b>${esc(sessionLabel(info))}</b> ${why}, but the Agent Hub is off, so it was not continued.`, { sid: p.id }); continue; }
-    notify(`Continuing "${info.title}"`, `It ${why}. It continues in a copy on ${act.email || act.name}; the copy opens in a new tab.`);
-    await say(`▶️ <b>${esc(sessionLabel(info))}</b> ${why}. Continuing it in a copy on <b>${esc(act.email || act.name)}</b>…`, { sid: p.id });
-    try { await runBackground(p.id, info, p.reason === 'limit' ? LIMIT_CONTINUE_PROMPT : CONTINUE_PROMPT, { fork: true, openAfter: true }); }
-    catch (e) { appendLog('auto-continue-error', { chat: p.id.slice(0, 8), error: e.message }); await say(`⚠️ ${esc(e.message)}`, { sid: p.id }); }
-  }
+  if ((s.announcedSwitchAt || 0) >= sw.at) return;
+  set({ announcedSwitchAt: sw.at });
+  if (Date.now() - sw.at < 30 * 60e3) await say(`🔄 Claude account switched: <b>${esc(acctLabel(sw.from))}</b> → <b>${esc(acctLabel(sw.to))}</b>
+${esc(sw.reason || '')}`);
 }
 
 // ───────────── menus ─────────────
@@ -489,7 +448,6 @@ Every finished reply, and every question Claude asks (answer it with ⏎ Enter o
 
 <b>Good to know</b>
 • Messages are typed into the chat's open tab. If that is not possible (screen locked, tab busy with a question), the bot tells you and can run it in the background instead.
-• After an account switch, chats that were cut off continue by themselves in a copy.
 • Only you can use this bot.
 
 <i>Typed commands also work: /chats /new /windows /screen /accounts /settings /menu</i>`;
@@ -662,12 +620,10 @@ async function settingsMenu(q) {
     '',
     '<b>Send every reply</b>: each finished reply of every chat is posted here.',
     '<b>Type into the open tab</b>: messages appear in the chat\'s tab on the computer. Off: they run in the background.',
-    '<b>Continue cut-off chats</b>: after an account switch, chats that were replying go on in a copy by themselves.',
     `<b>Background runs</b>: ${esc(perm)}.`,
   ].join('\n'), [
     [{ text: `${box(s.replies !== false)} Send every reply`, callback_data: 'set:replies' }],
     [{ text: `${box(s.mode !== 'background')} Type into the open tab`, callback_data: 'set:mode' }],
-    [{ text: `${box(s.autoContinue !== false)} Continue cut-off chats`, callback_data: 'set:auto' }],
     [{ text: `🔐 Background runs: ${s.permission === 'edit' ? 'edits only' : s.permission === 'full' ? 'anything' : 'ask first'}`, callback_data: 'set:perm' }],
   ]);
 }
@@ -779,7 +735,6 @@ async function command(msg, text) {
     }
     case '/mode': if (!['tab', 'background'].includes(arg)) return settingsMenu(null); set({ mode: arg }); return say(`Mode: ${arg}.`);
     case '/replies': set({ replies: arg !== 'off' }); return say(`Send every reply: ${arg !== 'off' ? 'on' : 'off'}.`);
-    case '/autocontinue': set({ autoContinue: arg !== 'off' }); return say(`Continue cut-off chats: ${arg !== 'off' ? 'on' : 'off'}.`);
     case '/here': {
       if (msg.chat.type === 'private') return say('Send /here inside the group you want to use.');
       set({ chatId: msg.chat.id, forum: !!msg.chat.is_forum, chatTitle: msg.chat.title || '', topics: {}, threads: {} });
@@ -844,7 +799,6 @@ async function onCallback(q) {
     case 'set': {
       if (a === 'replies') set({ replies: s.replies === false });
       if (a === 'mode') set({ mode: s.mode === 'background' ? 'tab' : 'background' });
-      if (a === 'auto') set({ autoContinue: s.autoContinue === false });
       if (a === 'perm') settings({ permission: s.permission === 'edit' ? 'ask' : 'edit' }); // "anything" only on the computer
       return settingsMenu(q);
     }
@@ -970,7 +924,7 @@ export function startBridge() {
   started = true;
   load();
   // first start with this version: don't act on a switch from before it
-  if (S.announcedSwitchAt === undefined) { const at = loadState().lastSwitch?.at || 0; S.announcedSwitchAt = at; S.continuedSwitchAt = at; save(); }
+  if (S.announcedSwitchAt === undefined) { S.announcedSwitchAt = loadState().lastSwitch?.at || 0; save(); }
   bus.on('agent', (a) => { onAgent(a).catch((e) => appendLog('telegram-error', { error: e.message })); });
   watchLoop();
   if (S.token && S.enabled !== false) { pollLoop(); if (S.userId) registerCommands(); }
@@ -1014,7 +968,6 @@ export function settings(b) {
   const patch = {};
   if (typeof b.enabled === 'boolean') patch.enabled = b.enabled;
   if (typeof b.replies === 'boolean') patch.replies = b.replies;
-  if (typeof b.autoContinue === 'boolean') patch.autoContinue = b.autoContinue;
   if (['tab', 'background'].includes(b.mode)) patch.mode = b.mode;
   if (['ask', 'edit', 'full'].includes(b.permission)) patch.permission = b.permission;
   set(patch);

@@ -350,7 +350,6 @@ function automationBox(acc) {
   return '<div class="box checklist">' +
     sw('monitoring', acc?.monitoring !== false, 'Background monitoring', 'Keeps usage and sign-in status of every account current, every few minutes. When off, only the active Claude account is checked; use Refresh for the rest.') +
     sw('autoSwitch', acc?.autoSwitch !== false, 'Automatic account switching' + (acc?.frozen ? ' <span class="badge b-info">Frozen on ' + esc(claudeLabel(acc.frozen)) + '</span>' : ''), acc?.frozen ? 'An account is frozen, so nothing switches until you unfreeze it. This setting applies again after that.' : 'When the active Claude account runs out, Claude Code moves to the best other account. When off, you switch by hand.') +
-    (function () { const on = S.state?.telegram?.autoContinue !== false; return '<div class="ci"><div class="grow"><div class="t">Continue chats after a switch</div><div class="d">When the account switches, chats that hit the limit or were cut off continue in a copy on the new account, in a new tab. Claude Code keeps the old tab on the old account.</div></div><label class="switch" title="Turn ' + (on ? 'off' : 'on') + '"><input type="checkbox" data-tg="autoContinue"' + (on ? ' checked' : '') + '><span></span></label></div>'; })() +
     '<div class="ci disclose' + (S.primingOpen ? ' open' : '') + '" data-act="toggle-priming" role="button" tabindex="0" aria-expanded="' + (S.primingOpen ? 'true' : 'false') + '"><div class="grow"><div class="t">Session priming <span class="chev" aria-hidden="true">›</span></div><div class="d">' + summary + ' ' + (S.primingOpen ? 'Click to hide the platforms.' : 'Click to show each platform.') + '</div></div>' +
     '<label class="switch" title="Main switch for every platform"><input type="checkbox" data-setting="primeAll"' + (pAll ? ' checked' : '') + '><span></span></label></div>' +
     (S.primingOpen ? '<div class="nested">' +
@@ -375,7 +374,6 @@ function telegramBox() {
     '<button data-act="tg-test">Send test</button><button data-act="tg-disconnect">Disconnect</button><label class="switch" title="Turn the remote ' + (t.enabled ? 'off' : 'on') + '"><input type="checkbox" data-tg="enabled"' + (t.enabled ? ' checked' : '') + '><span></span></label></div>' +
     sw('replies', t.replies !== false, 'Send every reply', 'When any chat finishes a reply, it is posted to Telegram (in the chat’s topic when you use a group with Topics).') +
     sw('tabMode', t.mode !== 'background', 'Type prompts into the open tab', 'A prompt from Telegram is typed into the chat’s tab and sent, so you see it on the screen too. Off: prompts run in the background.') +
-    sw('autoContinue', t.autoContinue !== false, 'Continue cut-off chats after a switch', 'Claude Code stops open chats when the account changes. Chats that were replying are continued in a copy on the new account and opened in a new tab.') +
     '</div>';
 }
 function renderHome() {

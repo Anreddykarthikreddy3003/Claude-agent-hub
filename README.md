@@ -56,7 +56,6 @@ Claude Agent Hub makes **your Claude Code chat the master**. You describe the se
 - Tracks the **5-hour session and weekly limit** of every Claude account, with exact reset times (the same numbers `/usage` shows), plus Codex and Antigravity quotas.
 - If you have more than one Claude account (for example personal and work), Claude Code can move to the best one automatically when the active one runs out, or you can switch, hold or pause an account by hand.
 - Switch the account from the IDE window: click the account in the status bar or the 👤 button on a Claude chat tab, and choose "Switch and continue this chat" to carry the chat over to the new account in a new tab.
-- Chats that hit the limit (or were cut off) when the account switched continue by themselves in a copy on the new account, in a new tab.
 - **Freeze** the active account to stay on it, even past its limits, until you unfreeze it; nothing switches in between.
 - A weekly plan shows how much of each account is left before it resets.
 
@@ -65,7 +64,6 @@ Claude Agent Hub makes **your Claude Code chat the master**. You describe the se
 - A menu instead of commands: 💬 Chats, ➕ New chat, 🪟 Windows, 📷 Screen, 👤 Accounts and ⚙️ Settings sit at the bottom of the chat; tap a chat for its card and ✍️ Send a message.
 - In a Telegram group with Topics, each chat gets its own topic: its prompts and replies, plus buttons to read it, take a screenshot of its tab, press Enter or Esc in it, or continue it in a copy. A direct chat with the bot works too.
 - A message is typed into the chat's open tab and sent, and delivery is checked in the chat file. Without an open tab, or when the chat belongs to another account than the active one, it runs in the background (continuing in a copy when needed), and the copy opens in a new tab in that folder's window.
-- After an account switch, chats that were cut off mid-reply continue in a copy on the new account by themselves.
 - Background runs may edit files; anything else (commands, web access) asks in Telegram with Allow / Deny.
 - Set it up on Home → Telegram: create a bot with @BotFather, paste its token, send the bot any message and enter the pairing code it answers with. From then on the bot answers only your Telegram account.
 
